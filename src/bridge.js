@@ -2,7 +2,7 @@
 // It only reads Spotify's own state and calls Spotify's own player functions,
 // so Spotify's engine keeps doing the streaming, the ads and the rules.
 window.__tonebox = (() => {
-  const V = 14;
+  const V = 15;
   const img = (u) => {
     if (!u) return "";
     if (u.startsWith("spotify:image:")) return "https://i.scdn.co/image/" + u.slice(14);
@@ -57,19 +57,31 @@ window.__tonebox = (() => {
       };
     },
     state() {
+      // An engine whose Spicetify part did not load has no Platform: that is a broken engine, and
+      // the window says so. A page that simply has nothing playing has a player without data yet;
+      // that is not an error, it is "nothing playing".
+      if (!Spicetify.Platform || !Object.keys(Spicetify.Platform).length) throw new Error("Spicetify.Platform is empty");
       const P = Spicetify.Player;
-      const d = P.data || {};
+      const safe = (f, d) => {
+        try {
+          const v = f();
+          return v === undefined || v === null ? d : v;
+        } catch (e) {
+          return d;
+        }
+      };
+      const d = safe(() => P.data, {}) || {};
       const it = d.item || {};
       const md = it.metadata || {};
       const r = d.restrictions || {};
       return {
-        playing: !!P.isPlaying(),
-        pos: P.getProgress() || 0,
-        dur: P.getDuration() || 0,
-        vol: P.getVolume() ?? 0,
-        shuffle: !!P.getShuffle(),
-        repeat: P.getRepeat() || 0,
-        heart: !!P.getHeart(),
+        playing: !!safe(() => P.isPlaying(), false),
+        pos: safe(() => P.getProgress(), 0) || 0,
+        dur: safe(() => P.getDuration(), 0) || 0,
+        vol: safe(() => P.getVolume(), 0) ?? 0,
+        shuffle: !!safe(() => P.getShuffle(), false),
+        repeat: safe(() => P.getRepeat(), 0) || 0,
+        heart: !!safe(() => P.getHeart(), false),
         // Same test Spotify's own code uses: metadata.is_advertisement === "true".
         ad: md.is_advertisement === "true",
         uri: it.uri || "",

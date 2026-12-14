@@ -11,7 +11,7 @@ use serde_json::{Value, json};
 use tungstenite::{Message, WebSocket};
 
 const HELPER: &str = include_str!("bridge.js");
-pub const HELPER_VERSION: u32 = 14;
+pub const HELPER_VERSION: u32 = 15;
 pub const DEFAULT_PORT: u16 = 9222;
 /// The player is read when something is due, not on a fast timer: right after a command, just
 /// after the playing track (or ad) should end, and otherwise every STATE_IDLE_MS (to catch changes
@@ -271,6 +271,9 @@ pub enum Evt {
     /// asked for, the ones already there).
     AlreadyAdded(String, Vec<String>, Vec<String>),
     Notice(String),
+    /// The engine answers, but the part Tonebox talks to did not load (Some, with Spotify's own
+    /// words), or it works again (None).
+    Broken(Option<String>),
     /// What Spotify answered about the lyrics of the song that plays.
     Lyrics(Result<crate::lyrics::Lyrics, String>),
     /// The devices Spotify can play on, or why they could not be read.
@@ -278,6 +281,21 @@ pub enum Evt {
     /// Spotify's answer to a transfer: Ok when it accepted.
     Transferred(Result<String, String>),
 }
+
+/// How many failed reads in a row mean the engine is not loading at all (about six seconds).
+/// Spotify's own player throws for a moment while it starts or reloads its page; that is not a
+/// broken engine, and the window must not say it is.
+pub const BROKEN_AFTER: u32 = 60;
+
+/// Whether a run of failed reads means the engine is not loading at all.
+pub fn engine_is_broken(failures: u32) -> bool {
+    failures >= BROKEN_AFTER
+}
+
+/// How many failed reads in a row mean an engine that answered before stopped answering. Its own
+/// player answers every read, so a few misses are enough; the window looks again every second.
+/// Six seconds also covers a page that Spotify reloads by itself.
+pub const BROKEN_AFTER_STATE: u32 = 6;
 
 pub struct Bridge {
     pub tx: Sender<Cmd>,
@@ -679,6 +697,10 @@ impl Worker {
         // Commands given before the engine is ready (play, pause...) run as soon as it is.
         let mut pending: Vec<Cmd> = Vec::new();
         let mut quiet_failures = 0u32;
+        // The reason the engine gave when it stopped loading, while it stays that way.
+        let mut broken: Option<String> = None;
+        // Failed reads of the player's state, after the engine answered at least once.
+        let mut state_failures = 0u32;
         loop {
             if self.sock.is_none() {
                 if last_conn.is_none() {
@@ -689,6 +711,10 @@ impl Worker {
                         last_conn = Some(Conn::Connected);
                         self.emit(Evt::Conn(Conn::Connected));
                         need_refresh = true;
+                        // A fresh page starts its player from scratch: its first throws are not a
+                        // broken engine.
+                        quiet_failures = 0;
+                        state_failures = 0;
                     }
                     Err(c) => {
                         if last_conn.as_ref() != Some(&c) {
@@ -715,6 +741,11 @@ impl Worker {
                     Ok(()) => {
                         need_refresh = false;
                         quiet_failures = 0;
+                        // The engine answers again: the message about it goes away.
+                        if broken.take().is_some() {
+                            crate::logger::info("engine: answering again");
+                            self.emit(Evt::Broken(None));
+                        }
                         for c in std::mem::take(&mut pending) {
                             if let Err(e) = self.handle(c) {
                                 if is_socket_error(&e) {
@@ -726,21 +757,45 @@ impl Worker {
                     }
                     Err(e) if is_socket_error(&e) => result = Err(e),
                     Err(e) => {
-                        // Spotify's player is still loading (its own code throws until it is):
-                        // try again shortly instead of showing the error.
+                        // Spotify's player is still loading (its own code throws until it is): try
+                        // again shortly instead of showing the error. When it keeps failing, the
+                        // engine is not loading at all: say so once, in Spotify's own words, so the
+                        // window can explain it instead of spinning. The tries go on, calmly, so
+                        // the window recovers by itself when the engine comes back.
                         quiet_failures += 1;
-                        if quiet_failures == 150 {
-                            self.emit(Evt::Notice(format!("Spotify's player isn't answering: {e}")));
+                        if engine_is_broken(quiet_failures) && broken.as_deref() != Some(e.as_str()) {
+                            crate::logger::error(&format!("engine: {e}"));
+                            broken = Some(e.clone());
+                            self.emit(Evt::Broken(Some(e)));
                         }
-                        std::thread::sleep(Duration::from_millis(100));
+                        std::thread::sleep(Duration::from_millis(if engine_is_broken(quiet_failures) { 1000 } else { 100 }));
                     }
                 }
             }
             if result.is_ok() && (need_refresh || Instant::now() >= self.next_state) {
                 self.next_state = Instant::now() + Duration::from_millis(if need_refresh { 250 } else { STATE_IDLE_MS });
                 // While Spotify is still loading its player its own code can throw; that is not
-                // something to show, the next poll picks it up.
-                result = self.poll_state().or_else(|e| if is_socket_error(&e) { Err(e) } else { Ok(()) });
+                // something to show, the next poll picks it up. An engine that answered before and
+                // stops answering is different: the window says so, and looks again every second.
+                match self.poll_state() {
+                    Ok(()) => {
+                        state_failures = 0;
+                        if broken.take().is_some() {
+                            crate::logger::info("engine: answering again");
+                            self.emit(Evt::Broken(None));
+                        }
+                    }
+                    Err(e) if is_socket_error(&e) => result = Err(e),
+                    Err(e) => {
+                        state_failures += 1;
+                        self.next_state = Instant::now() + Duration::from_secs(1);
+                        if state_failures >= BROKEN_AFTER_STATE && broken.as_deref() != Some(e.as_str()) {
+                            crate::logger::error(&format!("engine: {e}"));
+                            broken = Some(e.clone());
+                            self.emit(Evt::Broken(Some(e)));
+                        }
+                    }
+                }
             }
             if result.is_ok() && !need_refresh && (self.queue_due || last_queue.elapsed() >= Duration::from_millis(QUEUE_POLL_MS)) {
                 last_queue = Instant::now();
@@ -884,4 +939,22 @@ pub fn port_from_flags(flags: &[String]) -> u16 {
         .iter()
         .find_map(|f| f.strip_prefix("--remote-debugging-port=").and_then(|p| p.parse().ok()))
         .unwrap_or(DEFAULT_PORT)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    /// A player that is still starting throws for a moment; that is not a broken engine. A player
+    /// that keeps throwing is, and the window says so instead of spinning.
+    #[test]
+    fn a_few_failed_reads_are_still_a_starting_engine() {
+        assert!(!engine_is_broken(0));
+        assert!(!engine_is_broken(1));
+        assert!(!engine_is_broken(BROKEN_AFTER - 1), "a slow start is not a broken engine");
+        assert!(engine_is_broken(BROKEN_AFTER));
+        assert!(engine_is_broken(BROKEN_AFTER + 500));
+        // An engine that answered before is noticed sooner: it answers every read.
+        assert!(BROKEN_AFTER_STATE < BROKEN_AFTER);
+    }
 }

@@ -402,6 +402,14 @@ pub fn apply_command() -> Vec<String> {
     vec!["apply".to_string()]
 }
 
+/// The repair for an engine that runs but whose Spicetify part did not load: put Spicetify's own
+/// files back, take a fresh backup of them, and patch Spotify once more. `restore` alone leaves
+/// Spotify without its patch; `apply` alone patches whatever is on disk, which is how a repeated
+/// custom-app block once broke the whole bundle.
+pub fn repair_steps() -> Vec<Vec<String>> {
+    vec![vec!["restore".into()], vec!["backup".into()], apply_command()]
+}
+
 /// The spicetify commands for an extension change: the config line, then apply, so Spotify uses it
 /// at once and the person does not have to run anything.
 pub fn change_steps(file: &str, add: bool) -> Vec<Vec<String>> {
@@ -428,6 +436,17 @@ mod tests {
             assert!(steps[0][2].starts_with("lyrics.js"), "the config line names the file");
             assert_eq!(steps[1], vec!["apply".to_string()], "the last step is spicetify apply");
         }
+    }
+
+    /// The repair puts Spicetify's own files back, takes a fresh backup and patches once more, in
+    /// that order: apply alone patches whatever is on disk.
+    #[test]
+    fn the_repair_restores_backs_up_and_applies_in_that_order() {
+        let steps = repair_steps();
+        assert_eq!(steps.len(), 3, "restore, backup, apply");
+        assert_eq!(steps[0], vec!["restore".to_string()]);
+        assert_eq!(steps[1], vec!["backup".to_string()]);
+        assert_eq!(steps[2], vec!["apply".to_string()], "the patch comes last");
     }
 
     fn setup(files: &[(&str, bool)]) -> SpicetifySetup {

@@ -17,6 +17,20 @@ pub fn mono(size: f32) -> FontId {
     FontId::monospace(size)
 }
 
+/// A size that lands on whole device pixels. A theme zoom of 0.9 turns 12 pt into 10.8 px, and a
+/// glyph rasterised at 10.8 px is smeared instead of drawn.
+pub fn crisp_size(size: f32, ppp: f32) -> f32 {
+    let ppp = ppp.max(0.1);
+    (size * ppp).round().max(1.0) / ppp
+}
+
+/// The whole device pixel nearest to `y`. The glyph atlas has no subpixel rows, so text drawn
+/// between two rows is blurred.
+pub fn pixel_y(y: f32, ppp: f32) -> f32 {
+    let ppp = ppp.max(0.1);
+    (y * ppp).round() / ppp
+}
+
 pub fn fmt_ms(ms: f64) -> String {
     let s = (ms.max(0.0) / 1000.0).floor() as u64;
     if s >= 3600 { format!("{}:{:02}:{:02}", s / 3600, (s / 60) % 60, s % 60) } else { format!("{}:{:02}", s / 60, s % 60) }

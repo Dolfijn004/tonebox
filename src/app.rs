@@ -493,6 +493,9 @@ pub struct TonApp {
     /// The screen-filling view of the song is open (see fullscreen.rs). It is not kept between
     /// starts: it belongs to the extension, and the extension decides whether its button exists.
     fullscreen_open: bool,
+    /// The engine answers, but Spicetify's part of it did not load: Spotify's own words, while it
+    /// stays that way. The window says so instead of spinning (see engine_broken_card).
+    engine_broken: Option<String>,
     /// The song the A–B loop was marked on: a new song ends it.
     loop_song: String,
     /// The one-minute warning for a timer or reminder was given.
@@ -656,6 +659,7 @@ impl TonApp {
             mini: crate::mini::Mini { open: false, rect: [0.0, 0.0, 368.0, 132.0] },
             mini_saved_at: Instant::now(),
             fullscreen_open: false,
+            engine_broken: None,
             loop_song: String::new(),
             timer_warned: false,
         };
@@ -1415,6 +1419,14 @@ impl TonApp {
                     self.script_status = Some(r);
                 }
                 Evt::Notice(n) => self.notify(n),
+                Evt::Broken(r) => {
+                    // The engine answers but its Spicetify part did not load, or it works again.
+                    // Either way the window says it at once, with one button that repairs it.
+                    if let Some(why) = &r {
+                        crate::logger::error(&format!("engine is not answering: {why}"));
+                    }
+                    self.engine_broken = r;
+                }
                 Evt::Devices(r) => {
                     if let Err(e) = &r {
                         crate::logger::error(&format!("devices: {e}"));
@@ -2760,6 +2772,14 @@ impl TonApp {
             self.connect_card(ui);
             return;
         }
+        // The engine answers, but the part Tonebox talks to did not load: say why, with one button
+        // that repairs it, instead of a page that spins or a play button that does nothing.
+        if let Some(reason) = self.engine_broken.clone() {
+            if matches!(self.route, Route::Home | Route::Search | Route::Open(_)) {
+                self.engine_broken_card(ui, &reason);
+                return;
+            }
+        }
         match self.route.clone() {
             Route::Home => self.home(ui),
             Route::Search => self.search_page(ui),
@@ -3299,6 +3319,66 @@ impl TonApp {
         });
     }
 
+    /// What the window says when Spotify runs but the part Tonebox talks to (Spicetify) did not
+    /// load. A playlist would stay on its loading circle and Play would do nothing, so the window
+    /// says why and offers the one step that repairs it.
+    fn engine_broken_card(&mut self, ui: &mut Ui, reason: &str) {
+        let text = self.c("text");
+        let sub = self.c("subtext");
+        let error = self.c("notification-error");
+        ui.add_space(ui.available_height() * 0.12);
+        ui.vertical_centered(|ui| {
+            ui.set_max_width(620.0);
+            let (r, _) = ui.allocate_exact_size(Vec2::splat(72.0), Sense::hover());
+            ui.painter().circle_filled(r.center(), 36.0, self.c("main-elevated"));
+            icons::paint(ui.painter(), Rect::from_center_size(r.center(), Vec2::splat(30.0)), Icon::Bug, error);
+            ui.add_space(12.0);
+            ui.label(egui::RichText::new("Spotify's engine is not answering").font(bold(26.0)).color(text));
+            ui.add_space(8.0);
+            ui.label(
+                egui::RichText::new("Spotify runs, but the part Tonebox talks to (Spicetify) did not load. Nothing can play until it does: a playlist stays on its loading circle and Play does nothing.")
+                    .font(regular(15.0))
+                    .color(sub),
+            );
+            ui.add_space(6.0);
+            ui.label(egui::RichText::new(format!("Spotify said: {reason}")).font(mono(12.0)).color(with_alpha(sub, 0.9)));
+            ui.add_space(18.0);
+            let busy = self.cli_busy.load(Ordering::SeqCst);
+            if pill(ui, if busy { "Repairing…" } else { "Repair Spicetify" }, self.c("button"), on(self.c("button")), None)
+                .on_hover_text("Puts Spicetify's own files back, takes a fresh backup and patches Spotify once more, then starts the player. Spotify closes for a moment.")
+                .clicked()
+                && !busy
+            {
+                self.repair_engine();
+            }
+            ui.add_space(10.0);
+            if pill(ui, "Send logs to GitHub", self.c("main-elevated"), text, None).clicked() {
+                self.go(Route::Report);
+            }
+        });
+    }
+
+    /// The repair for an engine that runs but whose Spicetify part did not load: Spicetify's own
+    /// files back, a fresh backup, one more patch, and then the player again. Spotify has to be
+    /// closed for it, because Spicetify writes Spotify's own files.
+    fn repair_engine(&mut self) {
+        if self.setup.cli.is_none() {
+            self.notify("The spicetify command wasn't found, so Tonebox cannot repair it.");
+            return;
+        }
+        if self.cli_busy.load(Ordering::SeqCst) {
+            self.notify("Wait for the running spicetify command");
+            return;
+        }
+        crate::logger::info("engine repair: restore, backup and apply");
+        self.notify("Repairing Spicetify: Spotify closes for a moment…");
+        if !engine::quit(self.port) {
+            engine::stop_unconnected();
+        }
+        self.start_after_apply = true;
+        self.run_cli_wait(extensions::repair_steps(), "Repairing Spicetify", Duration::from_secs(3), true);
+    }
+
     fn connect_card(&mut self, ui: &mut Ui) {
         let text = self.c("text");
         let sub = self.c("subtext");
@@ -3515,9 +3595,11 @@ impl TonApp {
             self.notify(m);
             self.last_launch = None;
         }
-        // Standalone: whenever the engine isn't running, start it (every 30 s at most).
+        // Standalone: whenever the engine isn't running, start it (every 30 s at most). Not while
+        // a repair or an update has closed it on purpose: Spicetify needs those files free.
         if self.conn == Conn::NoPort
             && self.settings.auto_start
+            && !self.start_after_apply
             && self.restart_at.is_none()
             && !self.installing.load(Ordering::SeqCst)
             && self.last_launch.is_none_or(|t| t.elapsed() > Duration::from_secs(30))
@@ -3586,6 +3668,12 @@ impl TonApp {
     }
 
     fn run_cli(&mut self, args: Vec<Vec<String>>, label: &str) {
+        self.run_cli_wait(args, label, Duration::ZERO, false);
+    }
+
+    /// The same, after a wait, and with Spotify closed first: a repair writes Spotify's own files,
+    /// and Spicetify cannot do that while that window is open.
+    fn run_cli_wait(&mut self, args: Vec<Vec<String>>, label: &str, wait: Duration, close_engine: bool) {
         let Some(cli) = self.setup.cli.clone() else {
             self.notify("The spicetify command wasn't found.");
             return;
@@ -3600,6 +3688,14 @@ impl TonApp {
         let label = label.to_string();
         self.notify(format!("{label}…"));
         std::thread::spawn(move || {
+            if !wait.is_zero() {
+                std::thread::sleep(wait);
+            }
+            if close_engine {
+                // Spotify can come back by itself after a clean close; a repair needs it gone.
+                crate::engine::stop_unconnected();
+                std::thread::sleep(Duration::from_millis(800));
+            }
             let mut log = String::new();
             let mut ok = true;
             for a in args {
@@ -4718,6 +4814,10 @@ impl TonApp {
         let rect = ui.max_rect();
         let text = self.c("text");
         let sub = self.c("subtext");
+        // The two small lines sit at the bottom edge, where a theme zoom of 0.9 drew 12 pt as 10.8
+        // px between two pixel rows: thin and washed out. Whole device pixels, one step lighter.
+        let ppp = ui.ctx().pixels_per_point();
+        let faint = mix(text, sub, 0.35);
         let enabled = self.conn == Conn::Connected && self.have_state;
         let st = self.state.clone();
         let left_w = (rect.width() * 0.3).min(380.0);
@@ -4751,7 +4851,7 @@ impl TonApp {
                 self.go(Route::Open(st.album.uri.clone()));
             }
             let line = if st.ad { "Spotify ad – plays in full".to_string() } else { artists_line(&st) };
-            let ar = text_clip(&p, pos2(tx, left.center().y + 3.0), Align2::LEFT_TOP, &line, mono(12.0), sub, tw);
+            let ar = text_clip(&p, pos2(tx, pixel_y(left.center().y + 3.0, ppp)), Align2::LEFT_TOP, &line, mono(crisp_size(13.0, ppp)), faint, tw);
             if let Some(a) = st.artists.iter().find(|a| !a.uri.is_empty()) {
                 let r = ui.interact(ar, ui.scope_id().with("np-artist"), Sense::click());
                 if r.on_hover_cursor(egui::CursorIcon::PointingHand).clicked() && !st.ad {
@@ -4851,8 +4951,8 @@ impl TonApp {
         let pos = self.progress_ms();
         let shown = self.seek_drag.map(|f| f as f64 * st.dur).unwrap_or(pos);
         let p = ui.painter().clone();
-        p.text(pos2(center.left() + 36.0, prog_y), Align2::RIGHT_CENTER, fmt_ms(shown), mono(12.0), sub);
-        p.text(pos2(center.right() - 36.0, prog_y), Align2::LEFT_CENTER, fmt_ms(st.dur), mono(12.0), sub);
+        p.text(pos2(center.left() + 36.0, pixel_y(prog_y, ppp)), Align2::RIGHT_CENTER, fmt_ms(shown), mono(crisp_size(13.0, ppp)), faint);
+        p.text(pos2(center.right() - 36.0, pixel_y(prog_y, ppp)), Align2::LEFT_CENTER, fmt_ms(st.dur), mono(crisp_size(13.0, ppp)), faint);
         let bar_rect = Rect::from_center_size(pos2(center.center().x, prog_y), vec2(cw - 96.0, 16.0));
         self.bar_width = bar_rect.width();
         ui.scope_builder(UiBuilder::new().max_rect(bar_rect), |ui| {
