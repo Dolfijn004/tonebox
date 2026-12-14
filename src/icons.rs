@@ -25,6 +25,8 @@ pub enum Icon {
     Forward,
     Clock,
     Palette,
+    /// Three slider tracks: everything that changes how Tonebox looks and behaves.
+    Sliders,
     Check,
     NowPlaying,
     Dots,
@@ -179,6 +181,12 @@ pub fn paint(p: &Painter, rect: Rect, icon: Icon, color: Color32) {
             p.circle_stroke(c, w * 0.42, s);
             for (dx, dy) in [(-0.18, -0.12), (0.02, -0.24), (0.2, -0.08), (0.16, 0.16)] {
                 p.circle_filled(c + vec2(dx * w, dy * w), w * 0.07, color);
+            }
+        }
+        Icon::Sliders => {
+            for (y, knob) in [(0.24, 0.38), (0.5, 0.66), (0.76, 0.3)] {
+                p.line_segment([r.lerp_inside(vec2(0.12, y)), r.lerp_inside(vec2(0.88, y))], s);
+                p.circle_filled(r.lerp_inside(vec2(knob, y)), w * 0.09, color);
             }
         }
         Icon::Check => {

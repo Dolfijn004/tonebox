@@ -3193,7 +3193,7 @@ dependencies = [
 
 [[package]]
 name = "tonebox"
-version = "0.1.17"
+version = "0.1.19"
 dependencies = [
  "dirs",
  "eframe",

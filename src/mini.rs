@@ -130,7 +130,7 @@ pub fn body(ui: &mut egui::Ui, st: &PlayerState, pos: f64, images: &mut Images, 
     let p = ui.painter().clone();
 
     // Cover: the way to the album. An ad gets a plain square with AD on it.
-    let cover = ui.interact(l.cover, ui.id().with("mini-cover"), Sense::click());
+    let cover = ui.interact(l.cover, ui.scope_id().with("mini-cover"), Sense::click());
     if st.ad {
         p.rect_filled(l.cover, 6.0, card);
         p.text(l.cover.center(), Align2::CENTER_CENTER, "AD", bold(14.0), sub);
@@ -164,7 +164,7 @@ pub fn body(ui: &mut egui::Ui, st: &PlayerState, pos: f64, images: &mut Images, 
     p.rect_filled(line_rect, 1.5, with_alpha(sub, 0.3));
     p.rect_filled(Rect::from_min_size(line_rect.min, vec2(w * frac, 3.0)), 1.5, accent);
     if can_seek(st) {
-        let resp = ui.interact(l.bar, ui.id().with("mini-bar"), Sense::click_and_drag());
+        let resp = ui.interact(l.bar, ui.scope_id().with("mini-bar"), Sense::click_and_drag());
         if resp.hovered() {
             p.rect_filled(line_rect, 1.5, accent);
             p.circle_filled(pos2(line_rect.left() + w * frac, line_rect.center().y), 4.0, text);
@@ -184,7 +184,7 @@ pub fn body(ui: &mut egui::Ui, st: &PlayerState, pos: f64, images: &mut Images, 
     let mut bx = x + 14.0;
     for (icon, act) in [(Icon::Prev, Action::Prev), (if st.playing { Icon::Pause } else { Icon::Play }, Action::Toggle), (Icon::Next, Action::Next)] {
         let r = Rect::from_center_size(pos2(bx, by), Vec2::splat(28.0));
-        let hit = ui.interact(r, ui.id().with(("mini-btn", bx as i32)), Sense::click());
+        let hit = ui.interact(r, ui.scope_id().with(("mini-btn", bx as i32)), Sense::click());
         if icon == Icon::Play || icon == Icon::Pause {
             p.circle_filled(r.center(), 15.0, if hit.hovered() { mix(text, Color32::WHITE, 0.3) } else { text });
             icons::paint(&p, Rect::from_center_size(r.center(), Vec2::splat(13.0)), icon, on(text));
@@ -199,7 +199,7 @@ pub fn body(ui: &mut egui::Ui, st: &PlayerState, pos: f64, images: &mut Images, 
     }
     if can_like(st) {
         let hr = Rect::from_center_size(pos2(rect.right() - l.pad - 12.0, by), Vec2::splat(26.0));
-        let hhit = ui.interact(hr, ui.id().with("mini-heart"), Sense::click());
+        let hhit = ui.interact(hr, ui.scope_id().with("mini-heart"), Sense::click());
         let hc = if st.heart { accent } else if hhit.hovered() { text } else { sub };
         icons::paint(&p, Rect::from_center_size(hr.center(), Vec2::splat(16.0)), if st.heart { Icon::HeartFilled } else { Icon::Heart }, hc);
         if hhit.on_hover_text(if st.heart { "Remove from Liked Songs" } else { "Save to Liked Songs" }).clicked() {

@@ -92,7 +92,7 @@ impl AbLoop {
         if dur <= 0.0 || !dur.is_finite() {
             return false;
         }
-        let Some((a, b)) = (self.a, self.b) else { return false };
+        let (Some(a), Some(b)) = (self.a, self.b) else { return false };
         if a >= dur - MIN_SPAN {
             return self.end();
         }

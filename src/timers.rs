@@ -157,7 +157,7 @@ mod tests {
         let now = Instant::now();
         let mut t = Timers::default();
         t.remind_in(now, Duration::from_secs(10), "spotify:track:abc", "Never Gonna Give You Up");
-        assert!(t.remind_label().unwrap().starts_with("Never Gonna Give You Up"));
+        assert_eq!(t.remind_left(now), Some(Duration::from_secs(10)));
         let acts = t.tick(now + Duration::from_secs(11));
         assert!(acts.contains(&Action::Play("spotify:track:abc".into())), "the song starts");
         assert!(t.remind_left(now).is_none());

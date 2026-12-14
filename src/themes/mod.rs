@@ -69,6 +69,58 @@ impl BuiltinTheme {
     }
 }
 
+/// The shape a theme gives the window, next to its colours.
+///
+/// Spicetify themes change more than colour: some float their panels apart, some are dense and
+/// square, some are airy and round. Tonebox's window has one layout, so the shape is the number the
+/// layout really reads: how large the whole window is drawn.
+#[derive(Clone, Copy)]
+pub struct Shape {
+    /// Scale of the whole window (like the zoom a person can set in custom.css).
+    pub zoom: f32,
+    /// Rounding of panels and cards. Square themes stay near 0, airy themes near 20.
+    pub radius: u8,
+    /// Space between the panels, in points. Floating themes push the panels apart.
+    pub gap: f32,
+    /// Height of one track row, in points. Dense themes show more rows.
+    pub row: f32,
+}
+
+impl Default for Shape {
+    fn default() -> Self {
+        Shape { zoom: 1.0, radius: 8, gap: 8.0, row: 56.0 }
+    }
+}
+
+/// What each theme does to the shape of the window.
+pub fn shape(name: &str) -> Shape {
+    match name {
+        // Dribbblish floats its panels and breathes: a little larger than the default.
+        "Dribbblish Lime" => Shape { zoom: 1.06, radius: 16, gap: 14.0, row: 60.0 },
+        // Nightlight is tight and dark, a little smaller.
+        "Nightlight" => Shape { zoom: 0.98, radius: 10, gap: 8.0, row: 54.0 },
+        // Dreary is a blocky, compact player with almost square panels.
+        "Dreary Golden" => Shape { zoom: 0.94, radius: 4, gap: 6.0, row: 52.0 },
+        // Sleek shows more rows at once: the densest, squarest of the eleven.
+        "Vanta Black" => Shape { zoom: 0.90, radius: 2, gap: 4.0, row: 46.0 },
+        // StarryNight gives the sky room.
+        "Starry Night" => Shape { zoom: 1.03, radius: 18, gap: 12.0, row: 58.0 },
+        // Onepunch is a compact, paper-tight list.
+        "Onepunch Paper" => Shape { zoom: 0.96, radius: 6, gap: 6.0, row: 50.0 },
+        // Flow is light and roomy.
+        "Flow Silver" => Shape { zoom: 1.05, radius: 14, gap: 12.0, row: 58.0 },
+        // Matte is flat and rectangular, close to the default.
+        "Matte Porcelain" => Shape { zoom: 1.0, radius: 3, gap: 8.0, row: 56.0 },
+        // Onepunch's dark scheme is as tight as its light one.
+        "Onepunch Sunset" => Shape { zoom: 0.95, radius: 6, gap: 6.0, row: 50.0 },
+        // Ziro is the airiest: floating round cards, big rows.
+        "Ziro Violet" => Shape { zoom: 1.09, radius: 20, gap: 16.0, row: 62.0 },
+        // Cotton Candy sits between the two.
+        "Cotton Candy" => Shape { zoom: 1.02, radius: 12, gap: 10.0, row: 56.0 },
+        _ => Shape::default(),
+    }
+}
+
 /// Every theme that ships with Tonebox, dark first, then light, then colourful.
 pub fn all() -> Vec<&'static BuiltinTheme> {
     let mut out: Vec<&'static BuiltinTheme> = Vec::new();

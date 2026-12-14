@@ -24,6 +24,11 @@ use crate::spicetify::{Palette, SpicetifySetup, font_file};
 use crate::ui_kit::*;
 use crate::updater;
 
+// The panel behind the sliders button, Spotify's settings page and its equaliser.
+mod audio;
+mod equalizer;
+mod panel;
+
 /// Volume change per mouse-wheel notch over the volume bar (5%, half the Ctrl+arrow step).
 const VOLUME_WHEEL_STEP: f32 = 0.05;
 
@@ -224,6 +229,8 @@ enum Route {
     Lyrics,
     /// Listening figures: what was saved, and what was played lately.
     Stats,
+    /// Spotify's own settings: quality, normalisation, crossfade and the equaliser.
+    Settings,
 }
 
 #[derive(Clone, Copy, PartialEq)]
@@ -462,6 +469,8 @@ pub struct TonApp {
     delete_playlist: Option<(String, String)>,
     /// Search results shown: 0 All, 1 Songs, 2 Albums, 3 Artists, 4 Playlists.
     search_tab: u8,
+    /// The "Make it yours" panel is open (see app/panel.rs).
+    panel_open: bool,
     /// The sleep timer and the song reminders (see timers.rs).
     timers: crate::timers::Timers,
     /// The A–B loop over part of a song (see abloop.rs).
@@ -476,6 +485,10 @@ pub struct TonApp {
     mini: crate::mini::Mini,
     /// When the mini window's spot was last written down.
     mini_saved_at: Instant,
+    /// The song the A–B loop was marked on: a new song ends it.
+    loop_song: String,
+    /// The one-minute warning for a timer or reminder was given.
+    timer_warned: bool,
 }
 
 impl TonApp {
@@ -622,6 +635,7 @@ impl TonApp {
             rename_playlist: None,
             delete_playlist: None,
             search_tab: 0,
+            panel_open: false,
             timers: crate::timers::Timers::default(),
             ab: crate::abloop::AbLoop::default(),
             loop_at: Instant::now(),
@@ -630,6 +644,8 @@ impl TonApp {
             stats_asked: false,
             mini: crate::mini::Mini { open: false, rect: [0.0, 0.0, 368.0, 132.0] },
             mini_saved_at: Instant::now(),
+            loop_song: String::new(),
+            timer_warned: false,
         };
         // The lyrics window comes back, at the size and spot it had, if it was open at the last
         // close. A --screenshot run opens one window only.
@@ -700,6 +716,13 @@ impl TonApp {
             Some("report") | Some("logs") => app.route = Route::Report,
             Some("lyrics") => app.route = Route::Lyrics,
             Some("stats") => app.route = Route::Stats,
+            Some("settings") => app.route = Route::Settings,
+            // A Spotify URI opens that page, so a screenshot can show a playlist.
+            Some(p) if p.starts_with("spotify:") => {
+                app.pages.insert(p.to_string(), PageData::Loading);
+                app.bridge.send(Cmd::Open(p.to_string()));
+                app.route = Route::Open(p.to_string());
+            }
             Some("queue") => {
                 app.settings.show_npv = true;
                 app.right_mode = RightMode::Queue;
@@ -722,6 +745,12 @@ impl TonApp {
                 if app.setup.found && app.setup.cli.is_some() {
                     app.apply_after_update();
                 }
+            }
+        }
+        // TONEBOX_THEME draws one theme without saving it, so a screenshot can show any theme.
+        if let Ok(t) = std::env::var("TONEBOX_THEME") {
+            if crate::themes::find(&t).is_some() {
+                app.settings.builtin = t;
             }
         }
         app.apply_theme(&cc.egui_ctx);
@@ -749,6 +778,16 @@ impl TonApp {
     /// The built-in theme the person picked, if any.
     fn active_builtin(&self) -> Option<&'static crate::themes::BuiltinTheme> {
         crate::themes::find(&self.settings.builtin)
+    }
+
+    /// The shape the active theme gives the window (scale, corners, gap, row height).
+    fn shape(&self) -> crate::themes::Shape {
+        self.active_builtin().map(|b| crate::themes::shape(b.name)).unwrap_or_default()
+    }
+
+    /// Corner rounding for cards, read from the active theme.
+    fn card_radius(&self) -> CornerRadius {
+        CornerRadius::same(self.shape().radius)
     }
 
     fn active_theme(&self) -> (String, String) {
@@ -803,16 +842,17 @@ impl TonApp {
         if let Some(f) = self.css_info.mono_font.clone() {
             theme.mono_fonts.insert(0, f);
         }
+        // The theme's own shape (how large the window draws) unless the person's CSS sets a zoom.
+        let shape_zoom = self.active_builtin().map(|b| crate::themes::shape(b.name).zoom).unwrap_or(1.0);
         match self.css_info.zoom {
             Some(z) => {
                 ctx.set_zoom_factor(z);
                 self.zoom_set = true;
             }
-            None if self.zoom_set => {
-                ctx.set_zoom_factor(1.0);
-                self.zoom_set = false;
+            None => {
+                ctx.set_zoom_factor(shape_zoom);
+                self.zoom_set = shape_zoom != 1.0;
             }
-            None => {}
         }
 
         let mut fonts = egui::FontDefinitions::default();
@@ -966,7 +1006,7 @@ impl TonApp {
         let card = self.c("main-elevated");
         let accent = self.c("button");
         let modal = egui::Modal::new(egui::Id::unique("tonebox-dup"))
-            .frame(Frame::new().fill(card).corner_radius(8).inner_margin(Margin::same(24)))
+            .frame(Frame::new().fill(card).corner_radius(self.card_radius()).inner_margin(Margin::same(24)))
             .show(ctx, |ui| {
                 ui.set_width(380.0);
                 ui.label(egui::RichText::new(if all { "Already added" } else { "Some already added" }).font(bold(20.0)).color(text));
@@ -1146,7 +1186,7 @@ impl TonApp {
         let mut skip_ver = false;
         let mut cancel_dl = false;
         let modal = egui::Modal::new(egui::Id::unique("tonebox-update"))
-            .frame(Frame::new().fill(card).corner_radius(8).inner_margin(Margin::same(24)))
+            .frame(Frame::new().fill(card).corner_radius(self.card_radius()).inner_margin(Margin::same(24)))
             .show(ctx, |ui| {
                 ui.set_width(440.0);
                 ui.label(egui::RichText::new(&rel.title).font(bold(20.0)).color(text));
@@ -1710,6 +1750,7 @@ impl TonApp {
         }
         // A–B loop: mark where the part starts and ends, or clear it.
         if pressed(Key::A, Modifiers::ALT) {
+            self.loop_song = self.state.uri.clone();
             let msg = self.ab.set_a(self.progress_ms());
             crate::logger::info(&format!("loop: {msg}"));
             self.notify(msg);
@@ -1987,6 +2028,7 @@ impl TonApp {
             if bug_resp.clicked() {
                 self.go(Route::Report);
             }
+            panel::toggle_button(self, ui);
             let pal_resp = icon_button(ui, Icon::Palette, 32.0, 0.6, if matches!(self.route, Route::Spicetify | Route::Extensions) { self.c("accent") } else { sub }, text, true).on_hover_text("Spicetify themes and extensions");
             if pal_resp.clicked() {
                 self.go(Route::Spicetify);
@@ -2669,7 +2711,7 @@ impl TonApp {
     fn main_view(&mut self, ui: &mut Ui) {
         // With the last session cached, the page shows straight away while the engine starts.
         let cached = self.library_loaded && self.engine_starting();
-        if self.conn != Conn::Connected && self.route != Route::Spicetify && self.route != Route::Extensions && self.route != Route::Customize && self.route != Route::Report && self.route != Route::Lyrics && self.route != Route::Stats && !cached {
+        if self.conn != Conn::Connected && self.route != Route::Spicetify && self.route != Route::Extensions && self.route != Route::Customize && self.route != Route::Report && self.route != Route::Lyrics && self.route != Route::Stats && self.route != Route::Settings && !cached {
             self.connect_card(ui);
             return;
         }
@@ -2682,6 +2724,7 @@ impl TonApp {
             Route::Customize => self.customize_page(ui),
             Route::Lyrics => self.lyrics_page(ui),
             Route::Stats => self.stats_page(ui),
+            Route::Settings => audio::page(self, ui),
             Route::Report => {
                 let conn_summary = format!("{:?}", self.conn);
                 let pal = self.pal.clone();
@@ -3014,8 +3057,9 @@ impl TonApp {
             ui.add_space(8.0);
         }
         for (i, t) in tracks.iter().enumerate() {
-            let (r, resp) = ui.allocate_exact_size(vec2(ui.available_width(), ROW_HEIGHT), Sense::click_and_drag());
-            let row = Rect::from_min_size(pos2(r.left() + pad, r.top()), vec2(width, ROW_HEIGHT));
+            let row_h = self.shape().row;
+            let (r, resp) = ui.allocate_exact_size(vec2(ui.available_width(), row_h), Sense::click_and_drag());
+            let row = Rect::from_min_size(pos2(r.left() + pad, r.top()), vec2(width, row_h));
             if !t.uri.is_empty() && t.uri.starts_with("spotify:") {
                 let artist = t.artists.first().map(|a| a.name.as_str()).unwrap_or("");
                 resp.dnd_set_drag_payload(DragSongs {
@@ -4163,7 +4207,7 @@ impl TonApp {
             themes.sort_by_key(|t| (t.name != cur_t, t.name != self.setup.current_theme, t.name.to_lowercase()));
             for t in &themes {
                 Frame::NONE.inner_margin(Margin { left: pad as i8, right: 0, top: 0, bottom: 0 }).show(ui, |ui| {
-                    Frame::new().fill(card).corner_radius(8).inner_margin(Margin::same(16)).show(ui, |ui| {
+                    Frame::new().fill(card).corner_radius(self.card_radius()).inner_margin(Margin::same(16)).show(ui, |ui| {
                         ui.set_width(inner_w - 32.0);
                         ui.horizontal(|ui| {
                             ui.label(egui::RichText::new(&t.name).font(bold(18.0)).color(text));
@@ -4399,7 +4443,7 @@ impl TonApp {
             // Artist card.
             if let Some(a) = self.state.artists.iter().find(|a| !a.uri.is_empty()).cloned() {
                 Frame::NONE.inner_margin(Margin { left: 16, right: 0, top: 0, bottom: 0 }).show(ui, |ui| {
-                    Frame::new().fill(card).corner_radius(8).inner_margin(Margin::same(16)).show(ui, |ui| {
+                    Frame::new().fill(card).corner_radius(self.card_radius()).inner_margin(Margin::same(16)).show(ui, |ui| {
                         ui.set_width(w - 32.0);
                         ui.horizontal(|ui| {
                             ui.label(egui::RichText::new("Credits").font(bold(16.0)));
@@ -4418,7 +4462,7 @@ impl TonApp {
             let next = self.queue.first().cloned();
             if let Some(t) = next {
                 Frame::NONE.inner_margin(Margin { left: 16, right: 0, top: 0, bottom: 0 }).show(ui, |ui| {
-                    Frame::new().fill(card).corner_radius(8).inner_margin(Margin::same(16)).show(ui, |ui| {
+                    Frame::new().fill(card).corner_radius(self.card_radius()).inner_margin(Margin::same(16)).show(ui, |ui| {
                         ui.set_width(w - 32.0);
                         ui.horizontal(|ui| {
                             ui.label(egui::RichText::new("Next in queue").font(bold(16.0)));
@@ -5002,7 +5046,7 @@ impl TonApp {
             let mut save = false;
             let mut cancel = ctx.input(|i| i.key_pressed(Key::Escape));
             let modal = egui::Modal::new(egui::Id::unique("tonebox-rename"))
-                .frame(Frame::new().fill(card).corner_radius(8).inner_margin(Margin::same(24)))
+                .frame(Frame::new().fill(card).corner_radius(self.card_radius()).inner_margin(Margin::same(24)))
                 .show(ctx, |ui| {
                     ui.set_width(380.0);
                     ui.label(egui::RichText::new("Rename playlist").font(bold(20.0)).color(text));
@@ -5045,7 +5089,7 @@ impl TonApp {
             let mut delete = false;
             let mut cancel = ctx.input(|i| i.key_pressed(Key::Escape));
             let modal = egui::Modal::new(egui::Id::unique("tonebox-delete-playlist"))
-                .frame(Frame::new().fill(card).corner_radius(8).inner_margin(Margin::same(24)))
+                .frame(Frame::new().fill(card).corner_radius(self.card_radius()).inner_margin(Margin::same(24)))
                 .show(ctx, |ui| {
                     ui.set_width(400.0);
                     ui.label(egui::RichText::new("Delete playlist?").font(bold(20.0)).color(text));
@@ -5255,23 +5299,26 @@ impl eframe::App for TonApp {
             }
         }
 
-        let panel_frame = Frame::new().fill(self.panel_fill()).corner_radius(CornerRadius::same(PANEL_RADIUS));
-        let half = (PANEL_GAP / 2.0) as i8;
+        // The theme decides the shape of the window: how round the panels are and how far apart.
+        let sh = self.shape();
+        let gap = sh.gap;
+        let panel_frame = Frame::new().fill(self.panel_fill()).corner_radius(CornerRadius::same(sh.radius));
+        let half = (gap / 2.0) as i8;
         let title_fill = self.c("main");
         egui::Panel::top("titlebar").exact_size(TITLE_HEIGHT).frame(Frame::NONE.fill(title_fill)).show(ui, |ui| self.title_bar(ui));
         egui::Panel::top("nav").exact_size(NAV_HEIGHT).frame(Frame::NONE).show(ui, |ui| self.top_bar(ui));
-        egui::Panel::bottom("bar").exact_size(NOW_PLAYING_BAR_HEIGHT + PANEL_GAP).frame(Frame::NONE.inner_margin(Margin { left: half, right: half, top: 0, bottom: half })).show(ui, |ui| {
+        egui::Panel::bottom("bar").exact_size(NOW_PLAYING_BAR_HEIGHT + gap).frame(Frame::NONE.inner_margin(Margin { left: half, right: half, top: 0, bottom: half })).show(ui, |ui| {
             if !self.state.ad {
                 self.player_bar(ui);
             } else {
                 self.player_bar(ui);
             }
         });
-        let side_frame = panel_frame.outer_margin(Margin { left: PANEL_GAP as i8, right: half, top: 0, bottom: half });
+        let side_frame = panel_frame.outer_margin(Margin { left: gap as i8, right: half, top: 0, bottom: half });
         if self.settings.show_left {
             egui::Panel::left("library").resizable(true).default_size(LEFT_DEFAULT).size_range(280.0..=640.0).frame(side_frame).show(ui, |ui| self.library_panel(ui));
         } else {
-            egui::Panel::left("library-mini").exact_size(72.0 + PANEL_GAP).frame(side_frame).show(ui, |ui| {
+            egui::Panel::left("library-mini").exact_size(72.0 + gap).frame(side_frame).show(ui, |ui| {
                 ui.add_space(12.0);
                 ui.vertical_centered(|ui| {
                     if icon_button(ui, Icon::Library, 40.0, 0.55, self.c("subtext"), self.c("text"), true).on_hover_text("Expand Your Library").clicked() {
@@ -5290,12 +5337,12 @@ impl eframe::App for TonApp {
             });
         }
         if self.settings.show_npv {
-            let rf = panel_frame.outer_margin(Margin { left: half, right: PANEL_GAP as i8, top: 0, bottom: half });
+            let rf = panel_frame.outer_margin(Margin { left: half, right: gap as i8, top: 0, bottom: half });
             let rw = self.settings.right_w.clamp(280.0, 520.0);
-            let rr = egui::Panel::right("npv").exact_size(rw + (PANEL_GAP * 1.5)).frame(rf).show(ui, |ui| self.right_panel(ui));
+            let rr = egui::Panel::right("npv").exact_size(rw + (gap * 1.5)).frame(rf).show(ui, |ui| self.right_panel(ui));
             let _ = rr;
         }
-        let cf = panel_frame.outer_margin(Margin { left: half, right: if self.settings.show_npv { half } else { PANEL_GAP as i8 }, top: 0, bottom: half });
+        let cf = panel_frame.outer_margin(Margin { left: half, right: if self.settings.show_npv { half } else { gap as i8 }, top: 0, bottom: half });
         egui::CentralPanel::default().frame(cf).show(ui, |ui| {
             ui.shrink_clip_rect(ui.max_rect());
             self.main_view(ui);
@@ -5306,6 +5353,7 @@ impl eframe::App for TonApp {
         self.dup_dialog(&ctx);
         self.update_dialog(&ctx);
         self.device_panel(&ctx);
+        panel::draw(self, &ctx);
 
         // Drag ghost: the song being dragged follows the pointer, like Spotify's own.
         if let Some(d) = egui::DragAndDrop::payload::<DragSongs>(&ctx) {
@@ -5344,6 +5392,9 @@ impl eframe::App for TonApp {
             } else if !shot.requested {
                 let ready = if self.route == Route::Lyrics {
                     self.frame >= 120 && self.splash_gone() && self.lyrics.is_some()
+                } else if self.route == Route::Stats {
+                    // The two lists come from Spotify: wait until the page has real figures.
+                    self.frame >= 120 && self.splash_gone() && self.stats.is_some() && !self.recent.is_empty()
                 } else if self.route == Route::Report {
                     self.frame >= 120 && self.splash_gone() && !self.report.is_scanning()
                 } else {
@@ -5493,6 +5544,7 @@ impl TonApp {
         ui.menu_button(format!("Loop · {}", self.ab.label()), |ui| {
             let here = self.progress_ms();
             if ui.button(format!("Mark A at {}", fmt_ms(here))).clicked() {
+                self.loop_song = self.state.uri.clone();
                 let msg = self.ab.set_a(here);
                 crate::logger::info(&format!("loop: {msg}"));
                 self.notify(msg);
@@ -5570,19 +5622,34 @@ impl TonApp {
                 for act in crate::mini::body(ui, &st, pos, &mut app.images, &pal) {
                     match act {
                         crate::mini::Action::Toggle => app.control("toggle", json!(null)),
-                        crate::mini::Action::Next => app.control("next", json!(null)),
-                        crate::mini::Action::Prev => app.control("prev", json!(null)),
-                        crate::mini::Action::Heart => app.control("heart", json!(null)),
+                        // An ad plays in full, and a button Spotify greys out stays grey.
+                        crate::mini::Action::Next => {
+                            if !st.ad && st.can_next {
+                                app.control("next", json!(null));
+                            }
+                        }
+                        crate::mini::Action::Prev => {
+                            if !st.ad && st.can_prev {
+                                app.control("prev", json!(null));
+                            }
+                        }
+                        crate::mini::Action::Heart => {
+                            if !st.ad {
+                                app.control("heart", json!(null));
+                            }
+                        }
                         crate::mini::Action::OpenAlbum => {
                             if !st.album.uri.is_empty() {
                                 app.go(Route::Open(st.album.uri.clone()));
                             }
                         }
                         crate::mini::Action::Seek(f) => {
-                            let ms = f * st.dur;
-                            app.state.pos = ms;
-                            app.state_at = Instant::now();
-                            app.control("seek", json!(ms as i64));
+                            if !st.ad && st.can_seek && st.dur > 0.0 {
+                                let ms = f * st.dur;
+                                app.state.pos = ms;
+                                app.state_at = Instant::now();
+                                app.control("seek", json!(ms as i64));
+                            }
                         }
                     }
                 }
@@ -5610,18 +5677,39 @@ impl TonApp {
     /// The two clocks: what came due is done here, through the player's own buttons.
     fn timers_tick(&mut self, ctx: &egui::Context) {
         if !self.timers.busy() {
+            self.timer_warned = false;
             return;
         }
-        let due = self.timers.tick(Instant::now());
+        let now = Instant::now();
+        // One minute left: say so once, not every half second.
+        if !self.timer_warned {
+            if let Some(what) = self.timers.soon(now) {
+                self.timer_warned = true;
+                crate::logger::info(&format!("{what}: one minute left"));
+                self.notify(format!("The {what} runs out in a minute"));
+            }
+        }
+        let due = self.timers.tick(now);
         for act in due {
             match act {
                 crate::timers::Action::Pause => {
                     crate::logger::info("sleep timer: paused");
-                    if self.state.playing {
-                        self.control("toggle", json!(null));
-                    }
+                    // An explicit pause: a timer that fires just after the person paused must never
+                    // start the music again, which a toggle would do.
+                    self.control("pause", json!(null));
+                    self.state.playing = false;
+                    self.state.pos = self.progress_ms();
+                    self.state_at = Instant::now();
                 }
                 crate::timers::Action::Play(uri) => {
+                    if self.state.ad {
+                        // An ad plays in full, so the reminder waits for it.
+                        let name = self.state.name.clone();
+                        crate::logger::info("reminder: waits for the ad to end");
+                        self.notify("Reminder waits until the ad is over");
+                        self.timers.remind_in(Instant::now(), Duration::from_secs(20), &uri, &name);
+                        continue;
+                    }
                     crate::logger::info(&format!("reminder: playing {uri}"));
                     self.play(&uri, None);
                 }
@@ -5634,10 +5722,21 @@ impl TonApp {
 
     /// The A–B loop: when the song passes B, it goes back to A, once, not on every frame.
     fn loop_tick(&mut self) {
-        if !self.state.playing || self.state.ad {
+        // A loop belongs to one song: the next song starts clean, as Spotify's own repeat does.
+        if !self.loop_song.is_empty() && self.loop_song != self.state.uri {
+            self.loop_song.clear();
+            if self.ab.end() {
+                crate::logger::info("loop: ended (new song)");
+                self.notify("Loop ended");
+            }
             return;
         }
-        let Some(to) = self.ab.wrap(self.progress_ms()) else { return };
+        self.ab.fit(self.state.dur);
+        // An ad plays in full, and a song Spotify will not seek in cannot loop.
+        if self.state.ad || !self.state.can_seek {
+            return;
+        }
+        let Some(to) = self.ab.wrap_at(self.progress_ms(), self.state.playing) else { return };
         if self.loop_at.elapsed() < Duration::from_millis(700) {
             return;
         }
@@ -5657,6 +5756,20 @@ impl TonApp {
         if !self.stats_asked {
             self.stats_asked = true;
             self.bridge.send(Cmd::Recent);
+        }
+        // The lists are on their way: say so, instead of showing zeroes that look like a fact.
+        if !matches!(self.pages.get(LIKED), Some(PageData::Ready(_))) {
+            let (text, sub) = (self.c("text"), self.c("subtext"));
+            ui.add_space(24.0);
+            ui.horizontal(|ui| {
+                ui.add_space(32.0);
+                ui.vertical(|ui| {
+                    ui.label(egui::RichText::new("Your listening").font(bold(28.0)).color(text));
+                    ui.label(egui::RichText::new("Reading your Liked Songs and the songs you played lately…").font(regular(14.0)).color(sub));
+                });
+            });
+            ctx_repaint(ui);
+            return;
         }
         let liked = match self.pages.get(LIKED) {
             Some(PageData::Ready(c)) => c.tracks.clone(),

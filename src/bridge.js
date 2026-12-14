@@ -2,7 +2,7 @@
 // It only reads Spotify's own state and calls Spotify's own player functions,
 // so Spotify's engine keeps doing the streaming, the ads and the rules.
 window.__tonebox = (() => {
-  const V = 13;
+  const V = 14;
   const img = (u) => {
     if (!u) return "";
     if (u.startsWith("spotify:image:")) return "https://i.scdn.co/image/" + u.slice(14);
@@ -283,9 +283,16 @@ window.__tonebox = (() => {
       const P = Spicetify.Player;
       switch (name) {
         case "toggle": P.togglePlay(); break;
+        // An explicit pause, so a sleep timer can never start music that was already stopped.
+        case "pause": P.pause(); break;
         case "next": P.next(); break;
         case "prev": P.back(); break;
-        case "seek": P.seek(arg); break;
+        // Spotify's own page does not let an ad be scrubbed or skipped; neither does Tonebox, so a
+        // seek that arrives while an ad plays is refused here instead of shortening the ad.
+        case "seek":
+          if (P.data?.item?.metadata?.is_advertisement === "true") throw new Error("an ad cannot be skipped");
+          P.seek(arg);
+          break;
         case "volume": P.setVolume(arg); break;
         case "shuffle": P.toggleShuffle(); break;
         case "repeat": P.toggleRepeat(); break;

@@ -1,0 +1,268 @@
+//! "Make it yours": one panel with everything that changes how Tonebox looks and behaves.
+//!
+//! It is opened by the sliders button in the top bar, left of the Spicetify button, and it floats
+//! under the top-right buttons. Every row saves the same setting the rest of the app reads, so the
+//! panel and the pages behind it always agree. The theme cards paint their own colours, which means
+//! a card looks like the theme it offers, whatever theme is in use.
+
+use super::*;
+
+/// The top-bar button that opens the panel.
+pub fn toggle_button(app: &mut TonApp, ui: &mut Ui) {
+    let on = app.panel_open;
+    let (sub, text, accent) = (app.c("subtext"), app.c("text"), app.c("accent"));
+    if icon_button(ui, Icon::Sliders, 32.0, 0.6, if on { accent } else { sub }, text, true).on_hover_text("Make it yours").clicked() {
+        app.panel_open = !app.panel_open;
+    }
+}
+
+/// Draws the panel while it is open.
+pub fn draw(app: &mut TonApp, ctx: &egui::Context) {
+    if !app.panel_open {
+        return;
+    }
+    if ctx.input(|i| i.key_pressed(Key::Escape)) {
+        app.panel_open = false;
+        return;
+    }
+    let text = app.c("text");
+    let sub = app.c("subtext");
+    let card = app.c("card");
+    let border = app.c("border-inactive");
+    let max_h = (ctx.content_rect().height() * 0.82).max(320.0);
+    egui::Area::new(egui::Id::new("make-it-yours"))
+        .anchor(Align2::RIGHT_TOP, vec2(-14.0, 46.0))
+        .order(egui::Order::Foreground)
+        .show(ctx, |ui| {
+            Frame::new().fill(card).corner_radius(12).stroke(Stroke::new(1.0, border)).inner_margin(Margin::same(16)).show(ui, |ui| {
+                ui.set_width(348.0);
+                ui.horizontal(|ui| {
+                    ui.label(egui::RichText::new("Make it yours").font(bold(20.0)).color(text));
+                    ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
+                        if icon_button(ui, Icon::Close, 28.0, 0.5, sub, text, true).on_hover_text("Close").clicked() {
+                            app.panel_open = false;
+                        }
+                    });
+                });
+                ui.add_space(2.0);
+                ui.label(egui::RichText::new("Everything that changes how Tonebox looks and behaves, in one place.").font(regular(12.0)).color(sub));
+                ui.add_space(10.0);
+                egui::ScrollArea::vertical().id_salt("make-it-yours-scroll").max_height(max_h).auto_shrink([false, true]).show(ui, |ui| {
+                    themes(app, ui, ctx, text, sub);
+                    heading(ui, "Audio and playback", sub);
+                    if pill(ui, "Spotify settings", app.c("button"), on(app.c("button")), None).clicked() {
+                        app.panel_open = false;
+                        app.go(Route::Settings);
+                    }
+                    ui.label(egui::RichText::new("Stream and download quality, volume normalisation, crossfade, autoplay and the equaliser.").font(regular(12.0)).color(sub));
+
+                    heading(ui, "Window", sub);
+                    let mut save = false;
+                    if let Some(v) = toggle_row(ui, "Your Library", "The list of playlists on the left.", app.settings.show_left, text, sub, app.c("accent")) {
+                        app.settings.show_left = v;
+                        save = true;
+                    }
+                    if let Some(v) = toggle_row(ui, "Right panel", "Now playing or the queue on the right.", app.settings.show_npv, text, sub, app.c("accent")) {
+                        app.settings.show_npv = v;
+                        save = true;
+                    }
+                    if let Some(v) = toggle_row(ui, "Cover glow", "A soft light in the colour of the cover, behind the panels.", app.settings.cover_glow, text, sub, app.c("accent")) {
+                        app.settings.cover_glow = v;
+                        save = true;
+                    }
+                    if save {
+                        app.save_settings();
+                    }
+
+                    heading(ui, "Spotify's engine", sub);
+                    let mut save = false;
+                    if let Some(v) = toggle_row(ui, "Start Spotify with Tonebox", "The engine is ready when the window opens.", app.settings.auto_start, text, sub, app.c("accent")) {
+                        app.settings.auto_start = v;
+                        save = true;
+                    }
+                    if let Some(v) = toggle_row(ui, "Keep Spotify's window hidden", "Only Tonebox is on screen, not Spotify's own window.", app.settings.hide_engine, text, sub, app.c("accent")) {
+                        app.settings.hide_engine = v;
+                        save = true;
+                    }
+                    if let Some(v) = toggle_row(ui, "Close Spotify when Tonebox closes", "Only when Tonebox started it.", app.settings.quit_engine, text, sub, app.c("accent")) {
+                        app.settings.quit_engine = v;
+                        save = true;
+                    }
+                    if let Some(v) = toggle_row(ui, "Lean engine", "Lighter launch switches, an undrawn page and memory freed when idle.", app.settings.lean_engine, text, sub, app.c("accent")) {
+                        app.settings.lean_engine = v;
+                        save = true;
+                    }
+                    if save {
+                        app.save_settings();
+                    }
+
+                    heading(ui, "Your own style", sub);
+                    let mut save = false;
+                    if let Some(v) = toggle_row(ui, "Use my CSS", "custom.css, from the Customize page or the settings folder.", app.settings.custom_css, text, sub, app.c("accent")) {
+                        app.settings.custom_css = v;
+                        save = true;
+                    }
+                    if let Some(v) = toggle_row(ui, "Run my script", "custom.js, in Spotify's engine. It has access to the Spotify account.", app.settings.custom_js, text, sub, app.c("accent")) {
+                        app.settings.custom_js = v;
+                        save = true;
+                    }
+                    if save {
+                        app.save_settings();
+                        let ctx = ui.ctx().clone();
+                        app.apply_theme(&ctx);
+                    }
+                    if pill(ui, "Edit CSS and JavaScript", Color32::TRANSPARENT, text, Some(sub)).clicked() {
+                        app.panel_open = false;
+                        app.go(Route::Customize);
+                    }
+
+                    heading(ui, "Updates", sub);
+                    if let Some(v) = toggle_row(ui, "Check on startup", "Tonebox asks GitHub for a newer release.", app.settings.auto_check_updates, text, sub, app.c("accent")) {
+                        app.settings.auto_check_updates = v;
+                        app.save_settings();
+                    }
+                    ui.horizontal_wrapped(|ui| {
+                        let busy = app.update_check.is_some();
+                        if pill(ui, if busy { "Checking…" } else { "Check now" }, Color32::TRANSPARENT, if busy { sub } else { text }, Some(sub)).clicked() && !busy {
+                            app.update_status = "Checking GitHub for updates…".into();
+                            app.update_check = Some(updater::spawn_check(ui.ctx().clone(), true));
+                        }
+                        ui.label(egui::RichText::new(&app.update_status).font(regular(12.0)).color(sub));
+                    });
+
+                    heading(ui, "Keyboard", sub);
+                    shortcuts(ui, text, sub, app.c("main-elevated"));
+
+                    ui.add_space(14.0);
+                    ui.label(egui::RichText::new(format!("Tonebox {}", updater::CURRENT_VERSION)).font(regular(11.0)).color(with_alpha(sub, 0.8)));
+                });
+            });
+        });
+}
+
+fn heading(ui: &mut Ui, title: &str, sub: Color32) {
+    ui.add_space(16.0);
+    ui.label(egui::RichText::new(title).font(bold(13.0)).color(sub));
+    ui.add_space(4.0);
+}
+
+/// One setting: a name, a line that says what it does, and a switch on the right.
+fn toggle_row(ui: &mut Ui, title: &str, body: &str, value: bool, text: Color32, sub: Color32, accent: Color32) -> Option<bool> {
+    let mut next = None;
+    ui.horizontal(|ui| {
+        ui.vertical(|ui| {
+            ui.label(egui::RichText::new(title).font(regular(14.0)).color(text));
+            ui.label(egui::RichText::new(body).font(regular(11.0)).color(sub));
+        });
+        ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
+            let (rect, resp) = ui.allocate_exact_size(vec2(36.0, 20.0), Sense::click());
+            let p = ui.painter();
+            p.rect_filled(rect, 10.0, if value { accent } else { with_alpha(sub, 0.35) });
+            let knob_x = if value { rect.right() - 10.0 } else { rect.left() + 10.0 };
+            p.circle_filled(pos2(knob_x, rect.center().y), 7.0, if value { on(accent) } else { Color32::WHITE });
+            if resp.on_hover_text(if value { "On" } else { "Off" }).clicked() {
+                next = Some(!value);
+            }
+        });
+    });
+    next
+}
+
+/// The eleven built-in themes, two to a row, with the one in use ringed.
+fn themes(app: &mut TonApp, ui: &mut Ui, ctx: &egui::Context, text: Color32, sub: Color32) {
+    heading(ui, "Theme", sub);
+    let current = app.settings.builtin.clone();
+    let accent = app.c("accent");
+    let list = crate::themes::all();
+    for pair in list.chunks(2) {
+        ui.horizontal(|ui| {
+            ui.spacing_mut().item_spacing.x = 8.0;
+            for t in pair {
+                let (r, resp) = ui.allocate_exact_size(vec2(170.0, 62.0), Sense::click());
+                let p = ui.painter();
+                // The card shows the theme's shape too: its corners, its gap and its row height.
+                let sh = crate::themes::shape(t.name);
+                let outer = ((sh.radius as f32) / 2.0).clamp(1.0, 10.0) as u8;
+                p.rect_filled(r, outer, t.color("main"));
+                p.rect_filled(Rect::from_min_max(r.left_top(), pos2(r.left() + 5.0, r.bottom())), outer, t.color("sidebar"));
+                for (i, k) in ["card", "accent", "button", "text"].iter().enumerate() {
+                    p.circle_filled(pos2(r.left() + 20.0 + i as f32 * 13.0, r.top() + 15.0), 5.0, t.color(k));
+                }
+                let small = ((sh.radius as f32) / 2.5).clamp(1.0, 8.0) as u8;
+                let boxr = Rect::from_min_size(pos2(r.right() - 54.0, r.top() + 9.0), vec2(44.0, 45.0));
+                p.rect_filled(boxr, small, with_alpha(t.color("card"), 0.95));
+                let g = (sh.gap / 4.0).clamp(1.0, 4.0);
+                let rh = (sh.row / 9.0).clamp(3.0, 8.0);
+                let mut y = boxr.top() + 4.0 + g;
+                for i in 0..3 {
+                    let lr = Rect::from_min_size(pos2(boxr.left() + 4.0 + g, y), vec2(boxr.width() - 8.0 - g, rh));
+                    p.rect_filled(lr, (small / 2).max(1), with_alpha(if i == 0 { t.color("accent") } else { t.color("subtext") }, if i == 0 { 0.9 } else { 0.45 }));
+                    y += rh + g * 0.8;
+                }
+                let active = current == t.name;
+                p.rect_stroke(r, outer, Stroke::new(if active { 2.0 } else { 1.0 }, if active { accent } else if resp.hovered() { text } else { with_alpha(sub, 0.4) }), StrokeKind::Inside);
+                text_clip(p, pos2(r.left() + 10.0, r.top() + 36.0), Align2::LEFT_CENTER, t.name, bold(13.0), t.color("text"), 110.0);
+                text_clip(p, pos2(r.left() + 10.0, r.top() + 51.0), Align2::LEFT_CENTER, t.origin, regular(10.0), t.color("subtext"), 110.0);
+                if resp.on_hover_text(format!("Use {}\n{}", t.name, t.origin)).clicked() {
+                    app.settings.builtin = t.name.to_string();
+                    app.settings.follow_spicetify = false;
+                    app.save_settings();
+                    app.apply_theme(ctx);
+                }
+            }
+        });
+        ui.add_space(6.0);
+    }
+    ui.horizontal_wrapped(|ui| {
+        if app.settings.builtin.is_empty() && app.settings.follow_spicetify {
+            ui.label(egui::RichText::new("Following Spotify's theme.").font(regular(12.0)).color(sub));
+        } else if pill(ui, "Follow Spotify's theme", Color32::TRANSPARENT, text, Some(sub)).clicked() {
+            app.settings.builtin = String::new();
+            app.settings.follow_spicetify = true;
+            app.save_settings();
+            app.apply_theme(ctx);
+        }
+        if pill(ui, "More theme options", Color32::TRANSPARENT, accent, None).clicked() {
+            app.panel_open = false;
+            app.go(Route::Spicetify);
+        }
+    });
+}
+
+/// The shortcuts Tonebox really listens for (see the key handling in app.rs).
+fn shortcuts(ui: &mut Ui, text: Color32, sub: Color32, el: Color32) {
+    const KEYS: &[(&str, &str)] = &[
+        ("Space", "Play or pause"),
+        ("Ctrl + Right", "Next song"),
+        ("Ctrl + Left", "Previous song"),
+        ("Ctrl + Up", "Volume up"),
+        ("Ctrl + Down", "Volume down"),
+        ("Shift + Right", "Forward 5 seconds"),
+        ("Shift + Left", "Back 5 seconds"),
+        ("Ctrl + S", "Shuffle"),
+        ("Ctrl + R", "Repeat"),
+        ("Ctrl + K", "Search"),
+        ("Ctrl + N", "New playlist"),
+        ("Alt + Left", "Back"),
+        ("Alt + Right", "Forward"),
+        ("Alt + A", "Set loop start (A)"),
+        ("Alt + B", "Set loop end (B)"),
+        ("Alt + X", "Clear the loop"),
+        ("Alt + Shift + B", "Like the playing song"),
+        ("Alt + Shift + H", "Home"),
+        ("Alt + Shift + S", "Liked Songs"),
+        ("Alt + Shift + Q", "Queue"),
+        ("Alt + Shift + R", "Show or hide the right panel"),
+        ("Alt + Shift + L", "Show or hide Your Library"),
+        ("Enter", "Play the selected song"),
+        ("Delete", "Remove the selected song"),
+        ("Ctrl + C", "Copy the selected song's link"),
+    ];
+    for (key, what) in KEYS {
+        ui.horizontal(|ui| {
+            ui.spacing_mut().item_spacing.x = 8.0;
+            let _ = chip(ui, key, false, el, el, text);
+            ui.label(egui::RichText::new(*what).font(regular(12.0)).color(sub));
+        });
+    }
+}
