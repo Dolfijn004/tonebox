@@ -197,6 +197,10 @@ pub enum Cmd {
     /// `op` with `arg`, show `done` when it worked, then reload the library and these pages.
     Edit { op: &'static str, arg: Value, done: String, reload: Vec<String> },
     SetPort(u16),
+    /// Read what Spotify's page runs now: its extensions and custom apps. The list can change while
+    /// Tonebox looks at it (the Marketplace installs or removes one), so it is read again now and
+    /// then, not only when the connection comes up.
+    Live,
     /// The devices Spotify can play on (its "Connect to a device" list).
     Devices,
     /// Hand playback to that device, the way Spotify's own list does.
@@ -463,9 +467,17 @@ impl Worker {
                 if self.user_js.is_some() {
                     self.run_user_script();
                 } else {
-                    self.eval(crate::custom::STOP_EXPR)?;
+                    // A page that is gone, or half loaded, can refuse this call. The window still has
+                    // to drop the script's menu and buttons, so the empty state goes out either way.
+                    if let Err(e) = self.eval(crate::custom::STOP_EXPR) {
+                        crate::logger::warn(&format!("custom.js could not stop in the page: {e}"));
+                    }
                     self.emit(Evt::UserUi(json!({"gen": -1, "menu": [], "buttons": [], "colors": {}, "notes": [], "out": []})));
                 }
+            }
+            Cmd::Live => {
+                let info: Info = serde_json::from_value(self.call("info()")?).map_err(|e| e.to_string())?;
+                self.emit(Evt::Info(info));
             }
             Cmd::UserAction(id, arg) => {
                 self.eval(&crate::custom::action_expr(&id, &arg))?;

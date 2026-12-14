@@ -7,8 +7,9 @@
 //! extension it carries is `extensions/webnowplaying.js`, written for Tonebox under its own MIT
 //! licence, because the stock one does not work.
 //!
-//! Every known file has a title, where it comes from and one or two Dutch sentences that say what it
-//! does. A file Tonebox does not know still gets a row, with the description from its own header.
+//! Every known file has a title, where it comes from, one or two English sentences that say what it
+//! does, and where a person switches it. A file Tonebox does not know still gets a row, with the
+//! description from its own header.
 
 use std::collections::BTreeMap;
 use std::io::ErrorKind;
@@ -43,14 +44,46 @@ impl Origin {
     }
 }
 
+/// Where a person switches an extension on, off, or through its own steps.
+#[derive(Clone, Copy, PartialEq, Eq, Debug)]
+pub enum Controls {
+    /// Tonebox gives the control itself: the switch on the row, or a button in its own window.
+    Here(&'static str),
+    /// The control lives inside Spotify. This says where to look, in a few words.
+    InSpotify(&'static str),
+    /// Nothing to switch on or off anywhere: it runs by itself.
+    Nothing,
+}
+
+impl Controls {
+    /// The one English sentence the row shows under its summary.
+    pub fn line(self) -> String {
+        fn sentence(prefix: &str, words: &str) -> String {
+            format!("{prefix}: {}.", words.trim_end_matches('.'))
+        }
+        match self {
+            Controls::Here(t) => sentence("In Tonebox", t),
+            Controls::InSpotify(t) => sentence("In Spotify", t),
+            Controls::Nothing => "No controls in Tonebox, and none in Spotify: it runs by itself.".to_string(),
+        }
+    }
+
+    /// Tonebox itself gives the person the control.
+    pub fn is_here(self) -> bool {
+        matches!(self, Controls::Here(_))
+    }
+}
+
 /// One extension Tonebox knows by name.
 #[derive(Clone, Copy, Debug)]
 pub struct Known {
     pub file: &'static str,
     pub title: &'static str,
     pub origin: Origin,
-    /// One or two Dutch sentences: what it does, and what Tonebox already does itself.
+    /// One or two English sentences: what it does, and what Tonebox already does itself.
     pub summary: &'static str,
+    /// Where a person switches it.
+    pub controls: Controls,
 }
 
 /// The extensions Tonebox can name. Any other file Spicetify or the Marketplace lists still gets a
@@ -60,85 +93,99 @@ pub const KNOWN: &[Known] = &[
         file: "autoSkipExplicit.js",
         title: "Auto Skip Explicit",
         origin: Origin::Spicetify,
-        summary: "Slaat nummers met een expliciet label automatisch over. Je zet het aan of uit in Spotify's profielmenu.",
+        summary: "Skips tracks that carry an explicit label. Its switch lives in Spotify's own profile menu.",
+        controls: Controls::InSpotify("profile menu > Auto Skip Explicit. That switch is Spotify's, so it is not copied here."),
     },
     Known {
         file: "autoSkipVideo.js",
         title: "Auto Skip Video",
         origin: Origin::Spicetify,
-        summary: "Slaat videonummers en canvas-video's over en gaat meteen door naar het volgende nummer.",
+        summary: "Skips video tracks and canvas videos, and goes straight on to the next track.",
+        controls: Controls::Nothing,
     },
     Known {
         file: "bookmark.js",
         title: "Bookmark",
         origin: Origin::Spicetify,
-        summary: "Bewaart een nummer, album of playlist, of een moment in een nummer, om er later naar terug te gaan.",
+        summary: "Saves a track, an album or a playlist, or a moment inside a track, to go back to later.",
+        controls: Controls::InSpotify("right-click a track > Bookmark. It has no on/off switch of its own."),
     },
     Known {
         file: "fullAppDisplay.js",
         title: "Full App Display",
         origin: Origin::Tonebox,
-        summary: "Tonebox's own full screen: the cover large, with the title, the artist, the progress line and the buttons. Its button sits in the player bar, right of the volume bar, and Escape closes the view.",
+        summary: "Tonebox's own full screen: the cover large, with the title, the artist, the progress line and the buttons. Escape closes the view.",
+        controls: Controls::Here("the switch on this row, and its button in the player bar, right of the volume bar"),
     },
     Known {
         file: "keyboardShortcut.js",
         title: "Keyboard Shortcut",
         origin: Origin::Spicetify,
-        summary: "Voegt extra sneltoetsen toe aan Spotify, zoals navigatie en volume. Tonebox heeft zijn eigen sneltoetsen.",
+        summary: "Adds extra keyboard shortcuts to Spotify, such as navigation and volume. Tonebox has its own shortcuts.",
+        controls: Controls::InSpotify("the keyboard only. It has no on/off switch."),
     },
     Known {
         file: "loopyLoop.js",
         title: "Loopy Loop",
         origin: Origin::Spicetify,
-        summary: "Zet twee punten op de voortgangsbalk en herhaalt steeds het stuk ertussen.",
+        summary: "Sets two points on the progress bar and repeats the piece between them.",
+        controls: Controls::InSpotify("a button in the player bar. It has no on/off switch."),
     },
     Known {
         file: "popupLyrics.js",
         title: "Popup Lyrics",
         origin: Origin::Spicetify,
-        summary: "Haalt songteksten op en toont ze in een pop-up in Spotify's venster. Tonebox heeft een eigen songtekstpagina.",
+        summary: "Fetches lyrics and shows them in a pop-up inside Spotify's window. Tonebox has its own lyrics page.",
+        controls: Controls::InSpotify("a button at the bottom of Spotify's window"),
     },
     Known {
         file: "shuffle+.js",
         title: "Shuffle+",
         origin: Origin::Spicetify,
-        summary: "Schudt de wachtrij echt willekeurig door elkaar, zonder de voorkeur die Spotify's shuffle soms heeft.",
+        summary: "Shuffles the queue truly at random, without the preference Spotify's own shuffle sometimes has.",
+        controls: Controls::InSpotify("a button next to Spotify's shuffle button. It has no on/off switch."),
     },
     Known {
         file: "trashbin.js",
         title: "Trashbin",
         origin: Origin::Spicetify,
-        summary: "Gooit een nummer definitief weg, zodat je het nooit meer hoort.",
+        summary: "Throws a track away for good, so you never hear it again.",
+        controls: Controls::InSpotify("right-click a track > Trashbin. It has no on/off switch of its own."),
     },
     Known {
         file: "webnowplaying.js",
         title: "WebNowPlaying",
         origin: Origin::Tonebox,
-        summary: "Stuurt wat Spotify speelt naar WebNowPlaying op je bureaublad, zoals een Rainmeter-skin, en laat dat de speler bedienen. Tonebox heeft deze versie zelf geschreven.",
+        summary: "Sends what Spotify plays to WebNowPlaying on your desktop, such as a Rainmeter skin, and lets it drive the player. Tonebox wrote this version itself.",
+        controls: Controls::Here("the switch on this row; you drive the player from WebNowPlaying on your desktop"),
     },
     Known {
         file: "tovie-lean.js",
         title: "TOVIE LEAN",
         origin: Origin::Tovie,
-        summary: "Houdt Spotify's verborgen pagina rustig: minder beeldwerk en minder geheugen. Tonebox heeft zijn eigen Lean-modus, dus dit is vooral voor Spotify's eigen venster.",
+        summary: "Keeps Spotify's hidden page quiet: less drawing and less memory. Tonebox has its own Lean mode, so this mostly matters for Spotify's own window.",
+        controls: Controls::Nothing,
     },
     Known {
         file: "tovie-prism.js",
         title: "TOVIE PRISM",
         origin: Origin::Tovie,
-        summary: "Geeft de hoes een kleurige gloed en extra effecten in Spotify's venster. Tonebox heeft de cover glow zelf.",
+        summary: "Gives the cover a colourful glow and extra effects in Spotify's window. Tonebox has the cover glow itself.",
+        controls: Controls::Nothing,
     },
     Known {
         file: "adblock.js",
         title: "adblockify",
         origin: Origin::Marketplace,
-        summary: "Blokkeert advertenties en zet je account op premium. Wat Spotify doet verandert daarmee; jij kiest of je hem installeert.",
+        summary: "Blocks ads and puts your account on premium. That changes what Spotify does, so you decide whether to install it.",
+        controls: Controls::InSpotify("no switch: once the file runs, it blocks ads by itself."),
     },
     Known {
         file: "ai_band_blocker.js",
         title: "AI Band Blocker",
         origin: Origin::Marketplace,
-        summary: "Slaat nummers over van artiesten die als AI-gemaakt te boek staan.",
+        summary: "Skips tracks from artists that are listed as made by AI.",
+        controls: Controls::InSpotify("profile menu > AI Band Blocker, with its own on/off switch and the confidence threshold. Tonebox does not copy that switch."),
     },
 ];
 
@@ -146,7 +193,7 @@ pub const KNOWN: &[Known] = &[
 /// Spicetify Marketplace, not from Tonebox: the person decides whether to install it.
 pub fn notice(file: &str) -> Option<&'static str> {
     if file == "adblock.js" {
-        Some("Let op: dit is een extensie uit de Spicetify Marketplace, geen onderdeel van Tonebox. Hij blokkeert advertenties en verandert je account; jij beslist of je hem installeert.")
+        Some("Careful: this is an extension from the Spicetify Marketplace, not a part of Tonebox. It blocks ads and changes your account; you decide whether to install it.")
     } else {
         None
     }
@@ -196,12 +243,14 @@ pub struct Row {
     pub listed: bool,
     /// The person's name for it, or the file name without `.js`.
     pub title: String,
-    /// One or two Dutch sentences: what it does.
+    /// One or two English sentences: what it does.
     pub summary: String,
+    /// Where a person switches it: here, inside Spotify, or nowhere.
+    pub controls: Controls,
     pub origin: Origin,
     /// Tonebox carries its own file for this one.
     pub bundled: bool,
-    /// A warning shown under the Dutch summary, when the choice needs care.
+    /// A warning shown under the summary, when the choice needs care.
     pub notice: Option<&'static str>,
     /// The file on disk is the stock one, while Tonebox carries a better version.
     pub stale: bool,
@@ -255,6 +304,7 @@ pub fn rows(setup: &SpicetifySetup, live: &[String], urls: &BTreeMap<String, Str
             listed,
             title: k.map(|k| k.title.to_string()).unwrap_or_else(|| file.trim_end_matches(".js").to_string()),
             summary: k.map(|k| k.summary.to_string()).unwrap_or_else(|| description.to_string()),
+            controls: k.map(|k| k.controls).unwrap_or(Controls::Nothing),
             origin: k.map(|k| k.origin).unwrap_or(Origin::Marketplace),
             bundled: own.is_some(),
             notice: notice(file),
@@ -492,9 +542,9 @@ mod tests {
         let row = list.iter().find(|r| r.file == "adblock.js").expect("the adblock row");
         assert!(row.fixable(), "the Marketplace link must make Install work");
         assert!(!row.bundled, "Tonebox does not carry an adblocker of its own");
-        assert!(row.summary.contains("advertenties") && row.summary.contains("jij kiest"), "the row says what it changes and who decides");
+        assert!(row.summary.contains("ads") && row.summary.contains("you decide"), "the row says what it changes and who decides");
         let note = row.notice.expect("the row warns about the choice");
-        assert!(note.contains("Spicetify Marketplace") && note.contains("jij beslist"), "the warning names the source and the choice");
+        assert!(note.contains("Spicetify Marketplace") && note.contains("you decide"), "the warning names the source and the choice");
     }
 
     /// The Marketplace alone can name an extension: its row offers Install even when Spicetify's
@@ -518,7 +568,7 @@ mod tests {
         assert_eq!(row.state(), State::On);
         assert!(!row.broken());
         assert!(!row.fixable());
-        assert!(row.summary.contains("minder geheugen"), "the Dutch summary is on the row");
+        assert!(row.summary.contains("less memory"), "the summary is on the row");
     }
 
     /// The Install button writes the file, and the next look at the list says installed.
@@ -583,15 +633,20 @@ mod tests {
         assert_eq!(config_command("adblock.js", false), vec!["config", "extensions", "adblock.js-"]);
     }
 
-    /// Every named extension has a real title and a Dutch summary, and the list covers the stock
+    /// Every named extension has a real title and an English summary, and the list covers the stock
     /// set, both TOVIE files, the two Marketplace rows and our own adapter.
     #[test]
-    fn every_known_extension_has_a_title_and_a_dutch_summary() {
+    fn every_known_extension_has_a_title_and_an_english_summary() {
         for k in KNOWN {
             assert!(k.file.ends_with(".js"), "{} is a file name", k.file);
             assert!(!k.title.is_empty(), "{} has a title", k.file);
             assert!(k.summary.len() > 30, "{} has a real summary", k.file);
             assert!(k.summary.ends_with('.'), "{} ends its summary with a full stop", k.file);
+            assert!(
+                !k.summary.contains(" het ") && !k.summary.contains(" van ") && !k.summary.contains(" je "),
+                "{} is written in English, not Dutch",
+                k.file
+            );
         }
         for file in [
             "autoSkipExplicit.js",
@@ -613,6 +668,43 @@ mod tests {
         }
         assert_eq!(known("webnowplaying.js").map(|k| k.origin), Some(Origin::Tonebox));
         assert_eq!(known("fullAppDisplay.js").map(|k| k.origin), Some(Origin::Tonebox));
+    }
+
+    /// Every named extension says where a person switches it. The five that own a switch inside
+    /// Spotify say so in their own words, so no row looks as if Tonebox could switch it.
+    #[test]
+    fn every_known_extension_says_where_it_is_switched() {
+        for k in KNOWN {
+            let line = k.controls.line();
+            assert!(
+                line.starts_with("In Tonebox:") || line.starts_with("In Spotify:") || line.starts_with("No controls in Tonebox"),
+                "{} says where it is switched: {line}",
+                k.file
+            );
+            assert!(line.ends_with('.'), "{} ends its line with a full stop", k.file);
+        }
+        for (file, place) in [
+            ("autoSkipExplicit.js", "profile menu"),
+            ("ai_band_blocker.js", "AI Band Blocker"),
+            ("shuffle+.js", "shuffle"),
+            ("trashbin.js", "Trashbin"),
+            ("bookmark.js", "Bookmark"),
+        ] {
+            let controls = known(file).expect("named").controls;
+            assert!(!controls.is_here(), "{file} is not switched from Tonebox");
+            assert!(controls.line().contains(place), "{file} says where to look: {}", controls.line());
+        }
+        assert!(known("fullAppDisplay.js").expect("named").controls.is_here(), "Full App Display has its switch on its row");
+    }
+
+    /// A file Tonebox does not know still gets a row, and that row says honestly that there is
+    /// nothing to switch.
+    #[test]
+    fn an_unknown_file_says_there_is_nothing_to_switch() {
+        let list = rows(&SpicetifySetup::default(), &["extra-tools.js".into()], &BTreeMap::new());
+        let row = list.iter().find(|r| r.file == "extra-tools.js").expect("row");
+        assert_eq!(row.controls, Controls::Nothing);
+        assert!(row.controls.line().contains("No controls in Tonebox"), "the row says so in plain words");
     }
 
     /// Full App Display is Tonebox's own extension: its row says so, and Tonebox's own file is

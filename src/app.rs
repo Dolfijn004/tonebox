@@ -48,6 +48,10 @@ struct DragSongs {
 const LEAN_GC_ROUNDS: u32 = 2;
 /// Seconds between later lean passes (style and page re-assert plus a trim, no forced GC).
 const LEAN_EVERY_S: u64 = 180;
+
+/// How often Spotify's live list (the extensions and custom apps its page runs) is read again. The
+/// Marketplace can change that list while Tonebox runs, so the rows follow without a restart.
+const LIVE_LIST_S: u64 = 20;
 /// The fastest the window redraws for a playing song's clock and progress bar (ms).
 const PLAYBACK_REPAINT_MIN_MS: f64 = 250.0;
 pub const PANEL_GAP: f32 = 8.0;
@@ -468,6 +472,8 @@ pub struct TonApp {
     /// page, Spotify's Marketplace, the CLI, a file) shows at once instead of after a restart.
     ext_stamp: Option<SystemTime>,
     ext_checked: Instant,
+    /// When Spotify's live list (the extensions and custom apps its page runs) was last read.
+    live_at: Instant,
     /// A playlist rename the person asked for: (uri, the name it has now).
     rename_playlist: Option<(String, String)>,
     /// A playlist delete the person asked for: (uri, name).
@@ -646,6 +652,7 @@ impl TonApp {
             ext_confirm_remove: None,
             ext_stamp,
             ext_checked: Instant::now(),
+            live_at: Instant::now(),
             rename_playlist: None,
             delete_playlist: None,
             search_tab: 0,
@@ -1534,6 +1541,12 @@ impl TonApp {
                 crate::logger::info("extensions: the list changed, so the rows and their buttons were read again");
             }
         }
+        // The live list comes from Spotify's page, and the Marketplace can change it while Tonebox
+        // runs. Read it again now and then, so a row says installed when its file is really there.
+        if self.conn == Conn::Connected && self.live_at.elapsed() > Duration::from_secs(LIVE_LIST_S) {
+            self.live_at = Instant::now();
+            self.bridge.send(Cmd::Live);
+        }
         // Search as you type (after a short pause).
         let q = self.search_q.trim().to_string();
         if q != self.search_sent && self.search_edit.elapsed() > Duration::from_millis(300) {
@@ -1573,7 +1586,18 @@ impl TonApp {
                 self.js_text = custom::JS_EXAMPLE.to_string();
                 self.js_saved = self.js_text.clone();
             }
-            None => {}
+            None => {
+                // The file is gone. A script that ran has to stop, or its menu and buttons stay in
+                // the window with nothing behind them.
+                if !self.js_saved.trim().is_empty() {
+                    self.js_saved.clear();
+                    self.js_text.clear();
+                    if self.settings.custom_js {
+                        self.stop_script();
+                    }
+                    crate::logger::info("custom.js is gone: the script was stopped");
+                }
+            }
         }
         if first {
             custom::write_agents_guide();
@@ -4150,6 +4174,12 @@ impl TonApp {
                                         ui.label(egui::RichText::new(word).font(regular(11.0)).color(colour));
                                     });
                                     ui.add(egui::Label::new(egui::RichText::new(&r.summary).font(regular(13.0)).color(sub)).wrap());
+                                    // Where the person switches it: on this row, inside Spotify, or
+                                    // nowhere at all. A row never looks as if Tonebox could switch
+                                    // something it cannot.
+                                    let line = r.controls.line();
+                                    let tint = if r.controls.is_here() { accent } else { with_alpha(sub, 0.85) };
+                                    ui.add(egui::Label::new(egui::RichText::new(line).font(regular(12.0)).color(tint)).wrap());
                                     if let Some(note) = r.notice {
                                         ui.add_space(2.0);
                                         ui.add(egui::Label::new(egui::RichText::new(note).font(regular(12.0)).italics().color(with_alpha(text, 0.75))).wrap());
@@ -4441,7 +4471,7 @@ impl TonApp {
             let installed = ext_rows.iter().filter(|r| r.installed()).count();
             let on_count = ext_rows.iter().filter(|r| r.installed() && r.enabled).count();
             let attention = ext_rows.iter().filter(|r| r.attention()).count();
-            section(ui, pad, "Extensions", "Spicetify extensions run inside Spotify's engine. The Extensions page says which ones are really there, explains each one in Dutch, and installs or removes it.", text, sub);
+            section(ui, pad, "Extensions", "Spicetify extensions run inside Spotify's engine. The Extensions page says which ones are really there, what each one does, where its controls are, and installs or removes it.", text, sub);
             Frame::NONE.inner_margin(Margin { left: pad as i8, right: 0, top: 0, bottom: 0 }).show(ui, |ui| {
                 Frame::new().fill(card).corner_radius(10).inner_margin(Margin::symmetric(18, 16)).show(ui, |ui| {
                     ui.set_width(inner_w - 36.0);
