@@ -13,7 +13,7 @@
 use std::collections::BTreeMap;
 use std::io::ErrorKind;
 use std::path::{Path, PathBuf};
-use std::time::Duration;
+use std::time::{Duration, SystemTime};
 
 use serde_json::Value;
 
@@ -282,6 +282,41 @@ pub fn rows(setup: &SpicetifySetup, live: &[String], urls: &BTreeMap<String, Str
 /// writes to.
 pub fn dir() -> PathBuf {
     dirs::config_dir().unwrap_or_default().join("spicetify").join("Extensions")
+}
+
+/// The newest moment anything that decides which extensions run was written: Spicetify's config
+/// (the names it loads) or a file in one of its Extensions folders. A different stamp means the
+/// rows, and the buttons that belong to an extension, have to be read again.
+pub fn watch_stamp(config: &Path, dirs: &[PathBuf]) -> Option<SystemTime> {
+    let mut newest = std::fs::metadata(config).and_then(|m| m.modified()).ok();
+    let mut keep = |t: Option<SystemTime>| {
+        if let Some(t) = t {
+            if newest.is_none_or(|n| t > n) {
+                newest = Some(t);
+            }
+        }
+    };
+    for dir in dirs {
+        keep(std::fs::metadata(dir).and_then(|m| m.modified()).ok());
+        if let Ok(rd) = std::fs::read_dir(dir) {
+            for e in rd.flatten() {
+                if e.path().extension().and_then(|x| x.to_str()) == Some("js") {
+                    keep(e.metadata().and_then(|m| m.modified()).ok());
+                }
+            }
+        }
+    }
+    newest
+}
+
+/// The stamp for this computer's Spicetify setup.
+pub fn watch(config: &Path) -> Option<SystemTime> {
+    watch_stamp(config, &crate::spicetify::extensions_dirs())
+}
+
+/// Whether the setup has to be read again: the stamp moved, or there was none before.
+pub fn needs_reload(seen: Option<SystemTime>, now: Option<SystemTime>) -> bool {
+    seen != now
 }
 
 /// The JavaScript Tonebox runs in Spotify's page to get what the Marketplace installed there.
@@ -588,5 +623,39 @@ mod tests {
         assert!(WEB_NOWPLAYING.contains("clearTimeout(retry)"));
         assert!(WEB_NOWPLAYING.contains("window.__toneboxWebNowPlaying"));
         assert!(!WEB_NOWPLAYING.contains("reconnectAttempts +="), "the stock adapter's runaway counter is gone");
+    }
+
+    /// A file that appears in an Extensions folder moves the stamp, so the page and the buttons
+    /// read the list again without a restart. The same stamp does not reload twice.
+    #[test]
+    fn a_new_extension_file_is_noticed_at_once() {
+        let dir = tmp("watch");
+        std::fs::create_dir_all(&dir).expect("the folder");
+        let config = dir.join("config-xpui.ini");
+        std::fs::write(&config, "[AdditionalOptions]\nextensions = \n").expect("the config");
+        let first = watch_stamp(&config, std::slice::from_ref(&dir));
+        assert!(first.is_some(), "the config alone gives a stamp");
+        std::thread::sleep(std::time::Duration::from_millis(30));
+        std::fs::write(dir.join("new-one.js"), "// new\n").expect("the file");
+        let second = watch_stamp(&config, std::slice::from_ref(&dir));
+        assert!(needs_reload(first, second), "a new file means the list is read again");
+        assert!(!needs_reload(second, second), "the same stamp does not reload twice");
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    /// Turning an extension on shows the button that belongs to it, and turning it off takes the
+    /// button away again: the row and the button read the same setup.
+    #[test]
+    fn the_lyrics_button_follows_the_extension_switch() {
+        let real = PathBuf::from(env!("CARGO_MANIFEST_DIR")).join("Cargo.toml");
+        let mut s = SpicetifySetup::default();
+        s.extensions = vec![Extension { file: "popupLyrics.js".into(), path: Some(real), enabled_in_config: true, description: String::new() }];
+        let row = rows(&s, &[], &BTreeMap::new()).into_iter().find(|r| r.file == "popupLyrics.js").expect("the row");
+        assert_eq!(row.state(), State::On);
+        assert!(crate::lyrics::extension_on(&s), "on: the button shows");
+        s.extensions[0].enabled_in_config = false;
+        let row = rows(&s, &[], &BTreeMap::new()).into_iter().find(|r| r.file == "popupLyrics.js").expect("the row");
+        assert_eq!(row.state(), State::Off);
+        assert!(!crate::lyrics::extension_on(&s), "off: the button goes");
     }
 }

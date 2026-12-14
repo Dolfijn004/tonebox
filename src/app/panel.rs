@@ -119,6 +119,13 @@ pub fn draw(app: &mut TonApp, ctx: &egui::Context) {
                     if let Some(v) = toggle_row(ui, "Run my script", "custom.js, in Spotify's engine. It has access to the Spotify account.", app.settings.custom_js, text, sub, app.c("accent")) {
                         app.settings.custom_js = v;
                         save = true;
+                        // The switch starts or stops the script now, so the buttons it adds appear
+                        // or go at once instead of after a restart.
+                        if v {
+                            app.start_script();
+                        } else {
+                            app.stop_script();
+                        }
                     }
                     if save {
                         app.save_settings();

@@ -109,6 +109,12 @@ fn install_dir() -> PathBuf {
     }
 }
 
+/// Both Extensions folders, in the order Spicetify reads them: its own install folder first, then
+/// the person's folder, which wins.
+pub fn extensions_dirs() -> Vec<PathBuf> {
+    vec![install_dir().join("Extensions"), user_dir().join("Extensions")]
+}
+
 /// Spicetify's command: in its install folder, or (Linux) on the PATH.
 fn cli_path() -> Option<PathBuf> {
     let name = if cfg!(target_os = "windows") { "spicetify.exe" } else { "spicetify" };

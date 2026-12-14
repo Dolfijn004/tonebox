@@ -20,6 +20,12 @@ use crate::spicetify::SPICE_KEYS;
 pub fn dir() -> PathBuf {
     dirs::config_dir().unwrap_or_default().join("tonebox")
 }
+
+/// What a script's own menu items and buttons look like after an update: its own while it runs,
+/// nothing when it is switched off. A stopped script must not leave its buttons in the top bar.
+pub fn script_ui(enabled: bool, menu: Vec<(String, String)>, buttons: Vec<(String, String)>) -> (Vec<(String, String)>, Vec<(String, String)>) {
+    if enabled { (menu, buttons) } else { (Vec::new(), Vec::new()) }
+}
 pub fn css_path() -> PathBuf {
     dir().join("custom.css")
 }
@@ -360,5 +366,16 @@ mod tests {
         assert_eq!(c.zoom, Some(1.2));
         assert_eq!(c.unsupported.len(), 2, "{:?}", c.unsupported);
         assert!(c.unsupported[0].starts_with("line 4"));
+    }
+
+    /// A script's buttons are there while it runs, and gone the moment it is switched off.
+    #[test]
+    fn a_stopped_script_leaves_no_buttons_behind() {
+        let menu = vec![("a".to_string(), "Add to mix".to_string())];
+        let buttons = vec![("b".to_string(), "Mix".to_string())];
+        let (m, b) = script_ui(true, menu.clone(), buttons.clone());
+        assert_eq!((m.len(), b.len()), (1, 1), "on: the script's own items show");
+        let (m, b) = script_ui(false, menu, buttons);
+        assert!(m.is_empty() && b.is_empty(), "off: nothing of the script stays in the window");
     }
 }

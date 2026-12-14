@@ -463,6 +463,10 @@ pub struct TonApp {
     ext_done: Arc<Mutex<Option<(String, Result<(), String>)>>>,
     /// Which extension waits for a second click before its file is deleted.
     ext_confirm_remove: Option<String>,
+    /// When Spicetify's extension list and files were last read, so a change made anywhere (this
+    /// page, Spotify's Marketplace, the CLI, a file) shows at once instead of after a restart.
+    ext_stamp: Option<SystemTime>,
+    ext_checked: Instant,
     /// A playlist rename the person asked for: (uri, the name it has now).
     rename_playlist: Option<(String, String)>,
     /// A playlist delete the person asked for: (uri, name).
@@ -494,6 +498,7 @@ pub struct TonApp {
 impl TonApp {
     pub fn new(cc: &eframe::CreationContext<'_>, screenshot: Option<PathBuf>, booted: bool) -> Self {
         let setup = SpicetifySetup::load();
+        let ext_stamp = extensions::watch(&setup.config_path);
         // A settings file that is already there means the person had Tonebox before this run.
         let had_settings = settings_path().is_file();
         let settings: Settings = std::fs::read_to_string(settings_path()).ok().and_then(|t| serde_json::from_str(&t).ok()).unwrap_or_default();
@@ -632,6 +637,8 @@ impl TonApp {
             ext_busy: Arc::new(AtomicBool::new(false)),
             ext_done: Arc::new(Mutex::new(None)),
             ext_confirm_remove: None,
+            ext_stamp,
+            ext_checked: Instant::now(),
             rename_playlist: None,
             delete_playlist: None,
             search_tab: 0,
@@ -807,12 +814,14 @@ impl TonApp {
 
     fn theme_files_stamp(&self) -> Option<SystemTime> {
         let (t, _) = self.active_theme();
-        let Some(theme) = self.setup.theme(&t) else { return custom::stamp(&custom::css_path()) };
+        // The config is watched even when a Tonebox theme is in use: it also says which extensions
+        // run, and that must not wait for a restart.
+        let config = std::fs::metadata(&self.setup.config_path).and_then(|m| m.modified()).ok();
+        let css = custom::stamp(&custom::css_path());
+        let Some(theme) = self.setup.theme(&t) else { return [config, css].into_iter().flatten().max() };
         let a = std::fs::metadata(theme.dir.join("color.ini")).and_then(|m| m.modified()).ok();
         let b = std::fs::metadata(theme.dir.join("user.css")).and_then(|m| m.modified()).ok();
-        let c = std::fs::metadata(&self.setup.config_path).and_then(|m| m.modified()).ok();
-        let d = custom::stamp(&custom::css_path());
-        [a, b, c, d].into_iter().flatten().max()
+        [a, b, config, css].into_iter().flatten().max()
     }
 
     /// Colours and fonts from the chosen Spicetify theme.
@@ -1455,7 +1464,7 @@ impl TonApp {
         let out = self.cli_out.lock().unwrap().take();
         if let Some(out) = out {
             self.notify(out);
-            self.setup = SpicetifySetup::load();
+            self.reload_setup();
             // After an update: the player was left closed on purpose; start it hidden.
             if std::mem::take(&mut self.start_after_apply) {
                 if engine::spotify_running() {
@@ -1491,8 +1500,21 @@ impl TonApp {
             }
             let stamp = self.theme_files_stamp();
             if stamp != self.theme_stamp {
-                self.setup = SpicetifySetup::load();
+                self.reload_setup();
                 self.apply_theme(ctx);
+            }
+        }
+        // Extensions: a change to Spicetify's config or to a file in either Extensions folder is
+        // read again within a second, so a row and the buttons that belong to an extension follow
+        // at once. This also covers a change made in Spotify's Marketplace or by the CLI, not only
+        // the switches on the Extensions page.
+        if self.ext_checked.elapsed() > Duration::from_millis(1000) {
+            self.ext_checked = Instant::now();
+            let now = extensions::watch(&self.setup.config_path);
+            if extensions::needs_reload(self.ext_stamp, now) {
+                self.reload_setup();
+                self.mp_asked = false;
+                crate::logger::info("extensions: the list changed, so the rows and their buttons were read again");
             }
         }
         // Search as you type (after a short pause).
@@ -1505,6 +1527,13 @@ impl TonApp {
                 self.bridge.send(Cmd::Search(q));
             }
         }
+    }
+
+    /// Reads Spicetify's setup again and remembers what was watched, so one change is not read
+    /// twice and the extension rows and their buttons follow at once.
+    fn reload_setup(&mut self) {
+        self.setup = SpicetifySetup::load();
+        self.ext_stamp = extensions::watch(&self.setup.config_path);
     }
 
     /// Reads custom.js (at start-up, or when another editor saved it) and runs it if it's on.
@@ -1585,8 +1614,9 @@ impl TonApp {
         let pairs = |x: &serde_json::Value| -> Vec<(String, String)> {
             x.as_array().map(|a| a.iter().map(|i| (i["id"].as_str().unwrap_or("").to_string(), i["label"].as_str().unwrap_or("").to_string())).collect()).unwrap_or_default()
         };
-        self.script_menu = pairs(&v["menu"]);
-        self.script_buttons = pairs(&v["buttons"]);
+        let (menu, buttons) = custom::script_ui(self.settings.custom_js, pairs(&v["menu"]), pairs(&v["buttons"]));
+        self.script_menu = menu;
+        self.script_buttons = buttons;
         let mut colors = BTreeMap::new();
         if let Some(m) = v["colors"].as_object() {
             for (k, c) in m {
@@ -3469,7 +3499,7 @@ impl TonApp {
         }
         let done = self.install_msg.lock().unwrap().take();
         if let Some(m) = done {
-            self.setup = SpicetifySetup::load();
+            self.reload_setup();
             self.player = Player::detect();
             self.notify(m);
             self.last_launch = None;
@@ -3675,7 +3705,7 @@ impl TonApp {
             }
         }
         self.notify(format!("Removing {file}…"));
-        self.setup = SpicetifySetup::load();
+        self.reload_setup();
         self.run_cli(extensions::change_steps(&file, false), "Taking it out of Spotify");
     }
 
@@ -3892,7 +3922,7 @@ impl TonApp {
             match res {
                 Ok(()) => {
                     crate::logger::info(&format!("{file} installed into {}", extensions::dir().display()));
-                    self.setup = SpicetifySetup::load();
+                    self.reload_setup();
                     self.mp_asked = false;
                     self.run_cli(extensions::change_steps(&file, true), &format!("Adding {file} to Spotify"));
                 }
@@ -4125,7 +4155,7 @@ impl TonApp {
             match res {
                 Ok(()) => {
                     crate::logger::info(&format!("{file} installed into {}", extensions::dir().display()));
-                    self.setup = SpicetifySetup::load();
+                    self.reload_setup();
                     self.mp_asked = false;
                     self.run_cli(extensions::change_steps(&file, true), &format!("Adding {file} to Spotify"));
                 }
