@@ -1,0 +1,29 @@
+Tonebox built-in themes: where the colours come from
+
+Tonebox ships eleven colour schemes. Each one keeps the mood and the colours of a
+Spicetify theme, rebuilt on the colour names Tonebox paints with. No CSS, image,
+font file or stylesheet from those themes is copied or shipped: only the colour
+values, translated to Tonebox's own set of surfaces.
+
+Name in Tonebox     Source theme and scheme                 Source
+------------------  --------------------------------------  ------------------------------------------
+Dribbblish Lime     Dribbblish, dark                        spicetify-themes / Dribbblish
+Nightlight          Nightlight                              spicetify-themes / Nightlight
+Dreary Golden       Dreary, Golden                          spicetify-themes / Dreary
+Vanta Black         Sleek, VantaBlack                       spicetify-themes / Sleek
+Starry Night        StarryNight, Base                       spicetify-themes / StarryNight
+Onepunch Paper      Onepunch, light                         spicetify-themes / Onepunch
+Flow Silver         Flow, Silver                            spicetify-themes / Flow
+Matte Porcelain     Matte, porcelain                        spicetify-themes / Matte
+Onepunch Sunset     Onepunch, dark                          spicetify-themes / Onepunch
+Ziro Violet         Ziro, purple-dark                       spicetify-themes / Ziro
+Cotton Candy        StarryNight, Cotton-candy               spicetify-themes / StarryNight
+
+Source repository: https://github.com/spicetify/spicetify-themes
+Licence of the source palettes: MIT License, Copyright (c) 2019 morpheusthewhite.
+
+Colours that the source scheme does not set (raised surfaces, hover rows, divider
+lines, a readable text on very dim schemes) are derived from the scheme's own
+tones, in the same hue family. Those derivations are Tonebox's own.
+
+Tonebox itself is licensed under the MIT License; see LICENSE.

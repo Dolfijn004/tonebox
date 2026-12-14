@@ -2,6 +2,7 @@
 // Much of the engine handling is Windows-only; on Linux those parts simply aren't used.
 #![cfg_attr(not(target_os = "windows"), allow(dead_code))]
 
+mod abloop;
 mod app;
 mod bridge;
 mod custom;
@@ -13,11 +14,15 @@ mod images;
 mod log_report;
 mod logger;
 mod lyrics;
+mod mini;
 mod report_ui;
+mod stats;
+mod timers;
 // The player setup is shared with the setup program, so both do the same thing.
 #[path = "../shared/player_setup.rs"]
 mod player_setup;
 mod spicetify;
+mod themes;
 mod ui_kit;
 mod updater;
 mod wordlyrics;

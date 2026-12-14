@@ -124,6 +124,7 @@ That file also holds `repo` (default `GekkeTovie/tonebox`), `mode` (`auto`, `gh`
 - `src/bridge.rs` & `src/bridge.js` — WebSocket/CDP control bridge to Spotify's background engine.
 - `src/engine.rs` — Background engine launch, window hiding, memory trimming, and watchdog.
 - `src/spicetify.rs` & `src/custom.rs` — Spicetify theme/extension loader and custom CSS/JS engine.
+- `src/themes/` — Built-in colour schemes (dark, light, colourful) and the checks that keep them readable.
 - `installer/` — Standalone Rust + egui Windows installer/uninstaller (`tonebox-setup`).
 - `install-linux.sh` — Interactive/scriptable Linux source builder & desktop installer.
 

@@ -2,7 +2,7 @@
 // It only reads Spotify's own state and calls Spotify's own player functions,
 // so Spotify's engine keeps doing the streaming, the ads and the rules.
 window.__tonebox = (() => {
-  const V = 12;
+  const V = 13;
   const img = (u) => {
     if (!u) return "";
     if (u.startsWith("spotify:image:")) return "https://i.scdn.co/image/" + u.slice(14);
@@ -241,7 +241,7 @@ window.__tonebox = (() => {
       const dev = (state().devices || []).find((d) => d.id === id) || {};
       if (dev.isLocal) {
         const T = Spicetify.Platform.ConnectTransferAPI;
-        if (!T || !T.pullToLocalDevice) throw new Error("Deze Spotify kan de bron niet naar deze computer verplaatsen. Start Spotify op deze computer en kies het nummer hier.");
+        if (!T || !T.pullToLocalDevice) throw new Error("This Spotify cannot move the playback to this computer. Start Spotify on this computer and choose the song here.");
         await T.pullToLocalDevice({}, "move-playback");
       } else {
         await C.transferPlayback(id);
@@ -252,10 +252,10 @@ window.__tonebox = (() => {
         await new Promise((r) => setTimeout(r, 250));
         if ((state().activeDevice || {}).id === id) return "ok";
       }
-      const other = (state().activeDevice || {}).name || "het andere apparaat";
+      const other = (state().activeDevice || {}).name || "the other device";
       throw new Error(dev.isLocal
-        ? "Spotify heeft de muziek niet naar deze computer verplaatst: die speelt nog op " + other + ". Zet Spotify daar uit en probeer het opnieuw."
-        : "Spotify heeft de muziek niet naar " + (dev.name || "dat apparaat") + " verplaatst: die speelt nog op " + other + ". Een gratis account kan de muziek niet naar een ander apparaat verplaatsen; daarvoor is Premium nodig.");
+        ? "Spotify did not move the music to this computer: it still plays on " + other + ". Turn Spotify off there and try again."
+        : "Spotify did not move the music to " + (dev.name || "that device") + ": it still plays on " + other + ". A free account cannot move the music to another device; that needs Premium.");
     },
     // Spotify's own play history, as its queue panel's "Recently played" tab shows it.
     async recent() {
@@ -291,6 +291,29 @@ window.__tonebox = (() => {
         case "repeat": P.toggleRepeat(); break;
         case "heart": P.toggleHeart(); break;
         case "queue": await Spicetify.addToQueue([{ uri: arg }]); break;
+        // Put a song right after the one that plays, ahead of the rest of the queue.
+        case "playNext": {
+          const Q = Spicetify.Platform.PlayerAPI._queue;
+          const next = (Spicetify.Queue?.nextTracks || []).find((t) => !t.removed);
+          if (next) await Q.insertIntoQueue([{ uri: arg }], { before: next }, {});
+          else await Spicetify.addToQueue([{ uri: arg }]);
+          return "ok";
+        }
+        // Take one song out of the queue (what Spotify's own "Remove from queue" does).
+        case "queueRemove": {
+          await Spicetify.Platform.PlayerAPI._queue.removeFromQueue([{ uri: arg.uri, uid: arg.uid || "" }]);
+          return "removed";
+        }
+        case "renamePlaylist": {
+          const name = String(arg.name || "").trim();
+          if (!name) throw new Error("A playlist needs a name");
+          await Spicetify.Platform.PlaylistAPI.updateDetails(arg.uri, { name });
+          return "renamed";
+        }
+        case "deletePlaylist": {
+          await Spicetify.Platform.RootlistAPI.remove([{ uri: arg }]);
+          return "deleted";
+        }
         case "notify": Spicetify.showNotification(arg); break;
         // Playlist and library edits go through Spotify's own services, like its own menus do.
         case "addTo": {

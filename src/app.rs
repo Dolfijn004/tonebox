@@ -66,6 +66,8 @@ pub const SPLASH_FADE_S: f32 = 0.35;
 struct Settings {
     theme: String,
     scheme: String,
+    /// The built-in Tonebox theme in use; empty means a Spicetify theme is in use.
+    builtin: String,
     follow_spicetify: bool,
     show_npv: bool,
     show_left: bool,
@@ -98,10 +100,14 @@ struct Settings {
     lyrics_window: bool,
     /// Where the lyrics window stood: x, y, width, height.
     lyrics_window_rect: [f32; 4],
+    /// The mini player window was open at the last close.
+    mini_player: bool,
+    /// Where that window stood: x, y, width, height.
+    mini_rect: [f32; 4],
 }
 impl Default for Settings {
     fn default() -> Self {
-        Settings { theme: String::new(), scheme: String::new(), follow_spicetify: true, show_npv: true, show_left: true, cover_glow: true, minimize_spotify: false, right_w: RIGHT_DEFAULT, auto_start: true, hide_engine: true, quit_engine: true, lean_engine: true, custom_css: true, custom_js: false, auto_check_updates: true, skipped_version: String::new(), last_version: String::new(), update_checked_at: 0, update_last_result: String::new(), lyrics_window: false, lyrics_window_rect: [0.0, 0.0, 520.0, 720.0] }
+        Settings { theme: String::new(), scheme: String::new(), builtin: String::new(), follow_spicetify: true, show_npv: true, show_left: true, cover_glow: true, minimize_spotify: false, right_w: RIGHT_DEFAULT, auto_start: true, hide_engine: true, quit_engine: true, lean_engine: true, custom_css: true, custom_js: false, auto_check_updates: true, skipped_version: String::new(), last_version: String::new(), update_checked_at: 0, update_last_result: String::new(), lyrics_window: false, lyrics_window_rect: [0.0, 0.0, 520.0, 720.0], mini_player: false, mini_rect: [0.0, 0.0, 368.0, 132.0] }
     }
 }
 /// TONEBOX_TRACE=1 prints start-up timings (since the process started) for measuring, and every
@@ -216,6 +222,8 @@ enum Route {
     Customize,
     Report,
     Lyrics,
+    /// Listening figures: what was saved, and what was played lately.
+    Stats,
 }
 
 #[derive(Clone, Copy, PartialEq)]
@@ -448,6 +456,26 @@ pub struct TonApp {
     ext_done: Arc<Mutex<Option<(String, Result<(), String>)>>>,
     /// Which extension waits for a second click before its file is deleted.
     ext_confirm_remove: Option<String>,
+    /// A playlist rename the person asked for: (uri, the name it has now).
+    rename_playlist: Option<(String, String)>,
+    /// A playlist delete the person asked for: (uri, name).
+    delete_playlist: Option<(String, String)>,
+    /// Search results shown: 0 All, 1 Songs, 2 Albums, 3 Artists, 4 Playlists.
+    search_tab: u8,
+    /// The sleep timer and the song reminders (see timers.rs).
+    timers: crate::timers::Timers,
+    /// The A–B loop over part of a song (see abloop.rs).
+    ab: crate::abloop::AbLoop,
+    /// When the loop last jumped back, so it seeks once and not on every frame.
+    loop_at: Instant,
+    /// The figures on the Stats page, and the lists they were made from.
+    stats: Option<crate::stats::Stats>,
+    stats_key: String,
+    stats_asked: bool,
+    /// The small window with only the player (see mini.rs).
+    mini: crate::mini::Mini,
+    /// When the mini window's spot was last written down.
+    mini_saved_at: Instant,
 }
 
 impl TonApp {
@@ -591,6 +619,17 @@ impl TonApp {
             ext_busy: Arc::new(AtomicBool::new(false)),
             ext_done: Arc::new(Mutex::new(None)),
             ext_confirm_remove: None,
+            rename_playlist: None,
+            delete_playlist: None,
+            search_tab: 0,
+            timers: crate::timers::Timers::default(),
+            ab: crate::abloop::AbLoop::default(),
+            loop_at: Instant::now(),
+            stats: None,
+            stats_key: String::new(),
+            stats_asked: false,
+            mini: crate::mini::Mini { open: false, rect: [0.0, 0.0, 368.0, 132.0] },
+            mini_saved_at: Instant::now(),
         };
         // The lyrics window comes back, at the size and spot it had, if it was open at the last
         // close. A --screenshot run opens one window only.
@@ -660,7 +699,17 @@ impl TonApp {
             Some("customize") => app.route = Route::Customize,
             Some("report") | Some("logs") => app.route = Route::Report,
             Some("lyrics") => app.route = Route::Lyrics,
+            Some("stats") => app.route = Route::Stats,
+            Some("queue") => {
+                app.settings.show_npv = true;
+                app.right_mode = RightMode::Queue;
+            }
             _ => {}
+        }
+        // --search "text" starts on the search page with that question already asked.
+        if let Some(q) = args.iter().position(|a| a == "--search").and_then(|i| args.get(i + 1)) {
+            app.search_q = q.clone();
+            app.route = Route::Search;
         }
         // Tonebox updated itself: apply Spicetify again by ourselves, so Spotify matches it at once.
         let before = app.settings.last_version.clone();
@@ -697,7 +746,15 @@ impl TonApp {
         let _ = std::fs::write(p, serde_json::to_string_pretty(&self.settings).unwrap_or_default());
     }
 
+    /// The built-in theme the person picked, if any.
+    fn active_builtin(&self) -> Option<&'static crate::themes::BuiltinTheme> {
+        crate::themes::find(&self.settings.builtin)
+    }
+
     fn active_theme(&self) -> (String, String) {
+        if let Some(b) = self.active_builtin() {
+            return (b.name.to_string(), String::new());
+        }
         if self.settings.follow_spicetify || self.settings.theme.is_empty() {
             (self.setup.current_theme.clone(), self.setup.color_scheme.clone())
         } else {
@@ -718,9 +775,16 @@ impl TonApp {
     /// Colours and fonts from the chosen Spicetify theme.
     fn apply_theme(&mut self, ctx: &egui::Context) {
         let (t, s) = self.active_theme();
-        self.pal = self.setup.palette(&t, &s);
+        let builtin = self.active_builtin();
+        self.pal = match builtin {
+            Some(b) => b.palette(),
+            None => self.setup.palette(&t, &s),
+        };
         self.theme_stamp = self.theme_files_stamp();
-        let theme = self.setup.theme(&t).cloned().unwrap_or_default();
+        let theme = match builtin {
+            Some(b) => crate::spicetify::Theme { name: b.name.to_string(), fonts: b.font.map(|f| vec![f.to_string()]).unwrap_or_default(), ..Default::default() },
+            None => self.setup.theme(&t).cloned().unwrap_or_default(),
+        };
         // The person's own CSS goes over the theme, and their script's colours over that.
         if let Ok(text) = std::fs::read_to_string(custom::css_path()) {
             if self.css_text == self.css_saved {
@@ -1644,6 +1708,26 @@ impl TonApp {
                 self.edit("newPlaylist", json!({"name": name, "uris": []}), format!("Created playlist {name}"), &[]);
             }
         }
+        // A–B loop: mark where the part starts and ends, or clear it.
+        if pressed(Key::A, Modifiers::ALT) {
+            let msg = self.ab.set_a(self.progress_ms());
+            crate::logger::info(&format!("loop: {msg}"));
+            self.notify(msg);
+        }
+        if pressed(Key::B, Modifiers::ALT) {
+            match self.ab.set_b(self.progress_ms()) {
+                Ok(msg) => {
+                    crate::logger::info(&format!("loop: {msg}"));
+                    self.notify(msg);
+                }
+                Err(e) => self.notify(e),
+            }
+        }
+        if pressed(Key::X, Modifiers::ALT) {
+            let had = self.ab.clear();
+            crate::logger::info("loop: cleared");
+            self.notify(if had { "Loop cleared" } else { "No loop was set" });
+        }
         if pressed(Key::H, alt_shift) {
             self.go(Route::Home);
         }
@@ -1887,6 +1971,16 @@ impl TonApp {
                     }
                 });
             }
+            // Everything that runs on a clock, and the two extra windows, behind one small menu so
+            // the top bar stays as short as it is. A running timer shows its countdown here.
+            let stamp = Instant::now();
+            let tail = match (self.timers.sleep_left(stamp), self.timers.remind_left(stamp)) {
+                (Some(d), _) | (None, Some(d)) => format!(" · {}", crate::timers::clock(d)),
+                _ => String::new(),
+            };
+            ui.menu_button(egui::RichText::new(format!("Extras{tail}")).font(bold(13.0)).color(if self.timers.busy() { self.c("accent") } else { sub }), |ui| {
+                self.extras_menu(ui);
+            });
             // The one way in to the logs: the bug icon from Craft Anything's reporter.
             let bug_resp = icon_button(ui, Icon::Bug, 32.0, 0.58, if self.route == Route::Report { self.c("accent") } else { sub }, text, true)
                 .on_hover_text("Send logs as a GitHub Issue");
@@ -2059,8 +2153,20 @@ impl TonApp {
                             ui.ctx().copy_text(link);
                             ui.close();
                         }
-                        // Your own playlists aren't removed here: Spotify deletes them, which needs
-                        // its own confirmation. Followed ones can be removed like in Spotify.
+                        // Your own playlists can be renamed or deleted here, with a confirmation
+                        // before anything leaves the account.
+                        if c.kind == "playlist" && c.own {
+                            ui.separator();
+                            if ui.button("Rename").clicked() {
+                                self.rename_playlist = Some((uri.clone(), c.name.clone()));
+                                ui.close();
+                            }
+                            if ui.button("Delete").clicked() {
+                                self.delete_playlist = Some((uri.clone(), c.name.clone()));
+                                ui.close();
+                            }
+                        }
+                        // Followed ones can be removed like in Spotify.
                         if !c.own {
                             let label = if c.kind == "artist" { "Unfollow" } else { "Remove from Your Library" };
                             if ui.button(label).clicked() {
@@ -2563,7 +2669,7 @@ impl TonApp {
     fn main_view(&mut self, ui: &mut Ui) {
         // With the last session cached, the page shows straight away while the engine starts.
         let cached = self.library_loaded && self.engine_starting();
-        if self.conn != Conn::Connected && self.route != Route::Spicetify && self.route != Route::Extensions && self.route != Route::Customize && self.route != Route::Report && self.route != Route::Lyrics && !cached {
+        if self.conn != Conn::Connected && self.route != Route::Spicetify && self.route != Route::Extensions && self.route != Route::Customize && self.route != Route::Report && self.route != Route::Lyrics && self.route != Route::Stats && !cached {
             self.connect_card(ui);
             return;
         }
@@ -2575,6 +2681,7 @@ impl TonApp {
             Route::Extensions => self.extensions_page(ui),
             Route::Customize => self.customize_page(ui),
             Route::Lyrics => self.lyrics_page(ui),
+            Route::Stats => self.stats_page(ui),
             Route::Report => {
                 let conn_summary = format!("{:?}", self.conn);
                 let pal = self.pal.clone();
@@ -2801,6 +2908,59 @@ impl TonApp {
                 if icon_button(ui, Icon::Shuffle, 40.0, 0.7, if sh { self.c("accent") } else { sub }, text, true).on_hover_text("Shuffle").clicked() {
                     self.control("shuffle", json!(null));
                 }
+                // Save or follow this page, as Spotify's own page has it.
+                if !liked {
+                    ui.add_space(12.0);
+                    let saved = self.library.iter().any(|c| c.uri == data.ctx);
+                    let artist = uri.starts_with("spotify:artist:");
+                    let label = if artist {
+                        if saved { "Following" } else { "Follow" }
+                    } else if saved {
+                        "Saved"
+                    } else {
+                        "Save"
+                    };
+                    let fill = self.c("main-elevated");
+                    if pill(ui, label, fill, text, Some(with_alpha(sub, 0.5))).clicked() {
+                        if saved {
+                            self.edit("libRemove", json!(data.ctx), "Removed from Your Library", &[]);
+                        } else {
+                            self.edit("libAdd", json!(data.ctx), "Saved to Your Library", &[]);
+                        }
+                    }
+                }
+                // A playlist's own menu: copy it, or rename or delete it when it is yours.
+                if uri.starts_with("spotify:playlist:") {
+                    let own = self.library.iter().find(|c| c.uri == data.ctx).is_some_and(|c| c.own);
+                    let mut ask_rename = false;
+                    let mut ask_delete = false;
+                    ui.menu_button(egui::RichText::new("•••").font(bold(15.0)).color(sub), |ui| {
+                        ui.set_min_width(180.0);
+                        if ui.button("Copy link").clicked() {
+                            let id = data.ctx.rsplit(':').next().unwrap_or("");
+                            ui.ctx().copy_text(format!("https://open.spotify.com/playlist/{id}"));
+                            self.notify("Link copied to clipboard");
+                            ui.close();
+                        }
+                        if own {
+                            ui.separator();
+                            if ui.button("Rename").clicked() {
+                                ask_rename = true;
+                                ui.close();
+                            }
+                            if ui.button("Delete").clicked() {
+                                ask_delete = true;
+                                ui.close();
+                            }
+                        }
+                    });
+                    if ask_rename {
+                        self.rename_playlist = Some((data.ctx.clone(), data.name.clone()));
+                    }
+                    if ask_delete {
+                        self.delete_playlist = Some((data.ctx.clone(), data.name.clone()));
+                    }
+                }
                 if let Some(d) = (!data.desc.is_empty()).then(|| data.desc.clone()) {
                     ui.add_space(12.0);
                     ui.label(egui::RichText::new(strip_html(&d)).color(sub).font(regular(13.0)));
@@ -2904,7 +3064,9 @@ impl TonApp {
             if added_col {
                 p.text(pos2(row.left() + added_x, row.center().y), Align2::LEFT_CENTER, &t.added, regular(14.0), sub);
             }
-            p.text(pos2(row.right() - 24.0, row.center().y), Align2::RIGHT_CENTER, fmt_ms(t.ms), regular(14.0), sub);
+            // Search results do not carry a length; leave the column empty instead of 0:00.
+            let dur = if t.ms > 0.0 { fmt_ms(t.ms) } else { String::new() };
+            p.text(pos2(row.right() - 24.0, row.center().y), Align2::RIGHT_CENTER, dur, regular(14.0), sub);
             if hover_play.clicked() {
                 if current { self.control("toggle", json!(null)) } else { self.play(ctx, Some(t)) }
             } else if resp.double_clicked() {
@@ -2916,6 +3078,11 @@ impl TonApp {
             resp.context_menu(|ui| {
                 if ui.button("Play").clicked() {
                     self.play(ctx, Some(&t2));
+                    ui.close();
+                }
+                if ui.button("Play next").clicked() {
+                    self.control("playNext", json!(t2.uri));
+                    self.notify("Playing next");
                     ui.close();
                 }
                 if ui.button("Add to queue").clicked() {
@@ -2988,17 +3155,56 @@ impl TonApp {
                 });
                 return;
             }
-            // Top result + songs.
+            // What to show: everything, or one kind of result.
+            let text = self.c("text");
             ui.horizontal(|ui| {
                 ui.add_space(pad);
-                ui.label(egui::RichText::new("Songs").font(bold(24.0)));
+                ui.spacing_mut().item_spacing.x = 8.0;
+                let el = self.c("main-elevated");
+                for (i, label) in ["All", "Songs", "Albums", "Artists", "Playlists"].iter().enumerate() {
+                    if chip(ui, label, self.search_tab == i as u8, el, text, text).clicked() {
+                        self.search_tab = i as u8;
+                    }
+                }
             });
-            ui.add_space(8.0);
-            let top: Vec<Track> = res.tracks.iter().take(8).cloned().collect();
-            self.track_table(ui, pad, &top, "", true, false, false);
-            ui.add_space(24.0);
-            for (title, kind) in [("Artists", "artist"), ("Albums", "album"), ("Playlists", "playlist")] {
-                let items: Vec<Card> = res.cards.iter().filter(|c| c.kind == kind).cloned().collect();
+            ui.add_space(20.0);
+            let tab = self.search_tab;
+            if tab <= 1 {
+                let songs: Vec<Track> = if tab == 1 { res.tracks.clone() } else { res.tracks.iter().take(8).cloned().collect() };
+                if tab == 1 || !songs.is_empty() {
+                    ui.horizontal(|ui| {
+                        ui.add_space(pad);
+                        ui.label(egui::RichText::new("Songs").font(bold(24.0)));
+                    });
+                    ui.add_space(8.0);
+                    if songs.is_empty() {
+                        ui.horizontal(|ui| {
+                            ui.add_space(pad);
+                            ui.label(egui::RichText::new(format!("No songs for \"{}\"", self.search_q.trim())).color(sub));
+                        });
+                    } else {
+                        self.track_table(ui, pad, &songs, "", true, false, false);
+                    }
+                    ui.add_space(24.0);
+                }
+            }
+            let cats: &[(&str, &str)] = match tab {
+                2 => &[("Albums", "album")],
+                3 => &[("Artists", "artist")],
+                4 => &[("Playlists", "playlist")],
+                _ => &[("Artists", "artist"), ("Albums", "album"), ("Playlists", "playlist")],
+            };
+            for (title, kind) in cats {
+                let items: Vec<Card> = res.cards.iter().filter(|c| c.kind == *kind).cloned().collect();
+                if items.is_empty() {
+                    if tab != 0 {
+                        ui.horizontal(|ui| {
+                            ui.add_space(pad);
+                            ui.label(egui::RichText::new(format!("No {} for \"{}\"", title.to_lowercase(), self.search_q.trim())).color(sub));
+                        });
+                    }
+                    continue;
+                }
                 self.shelf(ui, pad, "", title, &items);
             }
         });
@@ -3858,7 +4064,7 @@ impl TonApp {
             ui.add_space(10.0);
             ui.horizontal(|ui| {
                 ui.add_space(pad);
-                ui.label(egui::RichText::new("Tonebox installeert alleen de extensie waarvan je zelf op Install drukt.").font(regular(12.0)).color(with_alpha(sub, 0.8)));
+                ui.label(egui::RichText::new("Tonebox installs only the extension you press Install on yourself.").font(regular(12.0)).color(with_alpha(sub, 0.8)));
             });
             ui.add_space(40.0);
         });
@@ -3899,8 +4105,59 @@ impl TonApp {
             ui.add_space(24.0);
             let inner_w = (ui.available_width() - pad * 2.0).max(300.0);
 
-            // --- Themes
-            section(ui, pad, "Themes", "Colours come from each theme's color.ini; user.css adds its fonts and any colours it sets on :root. Edits to those files show up here live.", text, sub);
+            // --- Tonebox's own themes: the picker at the top of this page.
+            section(ui, pad, "Tonebox themes", "Ten colour schemes that ship with Tonebox. Each keeps the mood of a Spicetify theme, rebuilt on Tonebox's own colours. Your choice is saved.", text, sub);
+            let builtin_now = self.settings.builtin.clone();
+            for mood in [crate::themes::Mood::Dark, crate::themes::Mood::Light, crate::themes::Mood::Colourful] {
+                ui.horizontal(|ui| {
+                    ui.add_space(pad);
+                    ui.label(egui::RichText::new(mood.label()).font(bold(16.0)).color(sub));
+                });
+                ui.add_space(6.0);
+                ui.horizontal_wrapped(|ui| {
+                    ui.add_space(pad);
+                    for t in crate::themes::of_mood(mood) {
+                        let active = builtin_now == t.name;
+                        let (r, resp) = ui.allocate_exact_size(vec2(200.0, 92.0), Sense::click());
+                        let p = ui.painter();
+                        p.rect_filled(r, 8.0, t.color("main"));
+                        p.rect_filled(Rect::from_min_max(r.left_top(), pos2(r.left() + 6.0, r.bottom())), 8.0, t.color("sidebar"));
+                        for (i, k) in ["sidebar", "card", "accent", "button", "text", "subtext"].iter().enumerate() {
+                            p.circle_filled(pos2(r.left() + 22.0 + i as f32 * 14.0, r.top() + 22.0), 6.0, t.color(k));
+                        }
+                        if active {
+                            text_clip(p, pos2(r.right() - 12.0, r.top() + 22.0), Align2::RIGHT_CENTER, "In use", regular(11.0), t.color("accent"), 60.0);
+                        }
+                        p.rect_stroke(r, 8.0, Stroke::new(if active { 2.0 } else { 1.0 }, if active { accent } else if resp.hovered() { text } else { with_alpha(sub, 0.4) }), StrokeKind::Inside);
+                        text_clip(p, pos2(r.left() + 12.0, r.top() + 46.0), Align2::LEFT_CENTER, t.name, bold(15.0), t.color("text"), 176.0);
+                        text_clip(p, pos2(r.left() + 12.0, r.top() + 68.0), Align2::LEFT_CENTER, t.origin, regular(11.0), t.color("subtext"), 176.0);
+                        if resp.on_hover_text(format!("Use this theme in Tonebox\n{}", t.origin)).clicked() {
+                            self.settings.builtin = t.name.to_string();
+                            self.settings.follow_spicetify = false;
+                            self.save_settings();
+                            let ctx = ui.ctx().clone();
+                            self.apply_theme(&ctx);
+                        }
+                    }
+                });
+                ui.add_space(10.0);
+            }
+            ui.horizontal(|ui| {
+                ui.add_space(pad);
+                if self.settings.builtin.is_empty() && self.settings.follow_spicetify {
+                    ui.label(egui::RichText::new("Tonebox follows the theme Spicetify gives Spotify.").color(sub));
+                } else if pill(ui, "Follow Spotify's theme", Color32::TRANSPARENT, text, Some(sub)).clicked() {
+                    self.settings.builtin = String::new();
+                    self.settings.follow_spicetify = true;
+                    self.save_settings();
+                    let ctx = ui.ctx().clone();
+                    self.apply_theme(&ctx);
+                }
+            });
+            ui.add_space(24.0);
+
+            // --- Spicetify's own themes on top of that
+            section(ui, pad, "Spicetify themes", "Colours come from each theme's color.ini; user.css adds its fonts and any colours it sets on :root. Edits to those files show up here live.", text, sub);
             let (cur_t, cur_s) = self.active_theme();
             let mut themes = self.setup.themes.clone();
             themes.sort_by_key(|t| (t.name != cur_t, t.name != self.setup.current_theme, t.name.to_lowercase()));
@@ -3937,6 +4194,7 @@ impl TonApp {
                                 }
                                 text_clip(p, pos2(r.left() + 10.0, r.bottom() - 8.0), Align2::LEFT_BOTTOM, scheme, regular(13.0), pal.get("text"), 180.0);
                                 if resp.on_hover_text("Use in Tonebox").clicked() {
+                                    self.settings.builtin = String::new();
                                     self.settings.theme = t.name.clone();
                                     self.settings.scheme = scheme.clone();
                                     self.settings.follow_spicetify = t.name == self.setup.current_theme && *scheme == self.setup.color_scheme;
@@ -3952,8 +4210,11 @@ impl TonApp {
             }
             ui.horizontal(|ui| {
                 ui.add_space(pad);
-                let differs = cur_t != self.setup.current_theme || cur_s != self.setup.color_scheme;
-                if differs {
+                let builtin_active = self.active_builtin().is_some();
+                let differs = !builtin_active && (cur_t != self.setup.current_theme || cur_s != self.setup.color_scheme);
+                if builtin_active {
+                    ui.label(egui::RichText::new("This is a Tonebox theme. Spotify's own window keeps its Spicetify theme.").color(sub));
+                } else if differs {
                     let key = format!("{cur_t}/{cur_s}");
                     let label = if self.confirm_apply.as_deref() == Some(&key) { "Click again: Spotify restarts" } else { "Use this theme in Spotify too" };
                     if pill(ui, label, self.c("button"), on(self.c("button")), None).clicked() {
@@ -4190,6 +4451,11 @@ impl TonApp {
         let t2 = t.clone();
         if t2.uri.starts_with("spotify:track:") || t2.uri.starts_with("spotify:episode:") {
             resp.context_menu(|ui| {
+                if ui.button("Play next").clicked() {
+                    self.control("playNext", json!(t2.uri));
+                    self.notify("Playing next");
+                    ui.close();
+                }
                 if ui.button("Add to queue").clicked() {
                     self.control("queue", json!(t2.uri));
                     self.notify("Added to queue");
@@ -4279,7 +4545,7 @@ impl TonApp {
         ui.add_space(12.0);
         ui.horizontal(|ui| {
             ui.add_space(16.0);
-            ui.label(egui::RichText::new("Next up").font(bold(16.0)));
+            ui.label(egui::RichText::new(format!("Next up · {}", self.queue.len())).font(bold(16.0)));
         });
         if self.queue.is_empty() {
             ui.horizontal(|ui| {
@@ -4288,11 +4554,32 @@ impl TonApp {
             });
         }
         for t in self.queue.clone() {
-            ui.horizontal(|ui| {
-                ui.add_space(16.0);
-                self.mini_track(ui, &t, w);
-            });
+            self.queue_track_row(ui, &t, w);
         }
+    }
+
+    /// One song in the queue: the usual small row, a remove button on the right while the row is
+    /// under the mouse, and a double click that plays it. The row keeps its drag and song menu.
+    fn queue_track_row(&mut self, ui: &mut Ui, t: &Track, w: f32) {
+        const BTN: f32 = 28.0;
+        ui.horizontal(|ui| {
+            ui.spacing_mut().item_spacing.x = 0.0;
+            ui.add_space(16.0);
+            let row_w = (w - 16.0 - BTN).max(120.0);
+            let resp = self.mini_track_row(ui, t, row_w);
+            if resp.double_clicked() {
+                self.play(&self.state.ctx.clone(), Some(t));
+            }
+            let (r, btn) = ui.allocate_exact_size(Vec2::splat(BTN), Sense::click());
+            if resp.hovered() || btn.hovered() {
+                let col = if btn.hovered() { self.c("text") } else { self.c("subtext") };
+                icons::paint(ui.painter(), Rect::from_center_size(r.center(), Vec2::splat(12.0)), Icon::Close, col);
+                if btn.on_hover_text("Remove from queue").clicked() {
+                    self.control("queueRemove", json!({"uri": t.uri, "uid": t.uid}));
+                    self.notify("Removed from queue");
+                }
+            }
+        });
     }
 
     fn recent_list(&mut self, ui: &mut Ui, w: f32) {
@@ -4459,7 +4746,7 @@ impl TonApp {
             }
             let dev_on = self.devices_open;
             let dev = icon_button(ui, Icon::Device, 32.0, 0.58, if dev_on { self.c("accent") } else { sub }, text, true)
-                .on_hover_text("Verbinden met een apparaat");
+                .on_hover_text("Connect to a device");
             if dev.clicked() {
                 self.devices_open = !self.devices_open;
                 if self.devices_open {
@@ -4494,6 +4781,18 @@ impl TonApp {
                 }
             }
         });
+
+        // The A–B loop on the progress line: the part that repeats, in the accent colour.
+        if let Some((a, b)) = self.ab.fractions(st.dur) {
+            let p = ui.painter();
+            let l = bar_rect.left() + bar_rect.width() * a;
+            let r = (bar_rect.left() + bar_rect.width() * b).max(l + 2.0);
+            let mark = Rect::from_min_max(pos2(l, bar_rect.center().y - 5.0), pos2(r, bar_rect.center().y + 5.0));
+            p.rect_filled(mark, 2.0, with_alpha(self.c("accent"), 0.3));
+            for x in [l, r] {
+                p.line_segment([pos2(x, bar_rect.center().y - 7.0), pos2(x, bar_rect.center().y + 7.0)], Stroke::new(2.0, self.c("accent")));
+            }
+        }
 
         // Right: now playing view, queue, volume. The lyrics and device buttons are in the middle
         // row with the transport buttons, so nothing that a person needs every day sits out here.
@@ -4616,11 +4915,11 @@ impl TonApp {
                     .stroke(Stroke::new(1.0, with_alpha(sub, 0.18)))
                     .show(ui, |ui| {
                         ui.set_width(w - 20.0);
-                        ui.label(egui::RichText::new("Verbinden").font(bold(16.0)).color(text));
+                        ui.label(egui::RichText::new("Connect").font(bold(16.0)).color(text));
                         match &self.devices {
                             None => {
                                 ui.add_space(10.0);
-                                ui.label(egui::RichText::new("Apparaten zoeken…").font(regular(13.0)).color(sub));
+                                ui.label(egui::RichText::new("Looking for devices…").font(regular(13.0)).color(sub));
                                 ui.add_space(10.0);
                             }
                             Some(Err(e)) => {
@@ -4630,14 +4929,14 @@ impl TonApp {
                             }
                             Some(Ok(d)) if d.devices.is_empty() => {
                                 ui.add_space(10.0);
-                                ui.add(egui::Label::new(egui::RichText::new("Geen apparaten gevonden. Zorg dat Spotify ergens speelt en probeer het opnieuw.").font(regular(13.0)).color(sub)).wrap());
+                                ui.add(egui::Label::new(egui::RichText::new("No devices found. Make sure Spotify plays somewhere and try again.").font(regular(13.0)).color(sub)).wrap());
                                 ui.add_space(10.0);
                             }
                             Some(Ok(d)) => {
                                 let here: Vec<&Device> = d.devices.iter().filter(|x| x.local_net || x.local || x.zeroconf).collect();
                                 let elsewhere: Vec<&Device> = d.devices.iter().filter(|x| !(x.local_net || x.local || x.zeroconf)).collect();
                                 if !here.is_empty() {
-                                    device_group(ui, "In dit netwerk", sub);
+                                    device_group(ui, "On this network", sub);
                                     for dev in here {
                                         let busy = self.devices_busy.as_ref().is_some_and(|(id, _)| *id == dev.id);
                                         if device_row(ui, dev, text, sub, hover, green, accent, busy, self.devices_busy.is_none()) {
@@ -4646,7 +4945,7 @@ impl TonApp {
                                     }
                                 }
                                 if !elsewhere.is_empty() {
-                                    device_group(ui, "Op andere netwerken", sub);
+                                    device_group(ui, "On other networks", sub);
                                     for dev in elsewhere {
                                         let busy = self.devices_busy.as_ref().is_some_and(|(id, _)| *id == dev.id);
                                         if device_row(ui, dev, text, sub, hover, green, accent, busy, self.devices_busy.is_none()) {
@@ -4690,6 +4989,92 @@ impl TonApp {
         }
     }
 
+    /// The playlist dialogs (rename, delete), drawn over the window.
+    fn playlist_dialog(&mut self, ctx: &egui::Context) {
+        let text = self.c("text");
+        let sub = self.c("subtext");
+        let card = self.c("main-elevated");
+        let accent = self.c("button");
+        let danger = self.c("notification-error");
+
+        if let Some((uri, draft)) = self.rename_playlist.take() {
+            let mut typed = draft;
+            let mut save = false;
+            let mut cancel = ctx.input(|i| i.key_pressed(Key::Escape));
+            let modal = egui::Modal::new(egui::Id::unique("tonebox-rename"))
+                .frame(Frame::new().fill(card).corner_radius(8).inner_margin(Margin::same(24)))
+                .show(ctx, |ui| {
+                    ui.set_width(380.0);
+                    ui.label(egui::RichText::new("Rename playlist").font(bold(20.0)).color(text));
+                    ui.add_space(12.0);
+                    let r = ui.add(egui::TextEdit::singleline(&mut typed).font(regular(15.0)).desired_width(ui.available_width()));
+                    if !r.has_focus() {
+                        r.request_focus();
+                    }
+                    if r.lost_focus() && ui.input(|i| i.key_pressed(Key::Enter)) {
+                        save = true;
+                    }
+                    ui.add_space(20.0);
+                    ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
+                        ui.spacing_mut().item_spacing.x = 12.0;
+                        let main = egui::Button::new(egui::RichText::new("Save").font(bold(14.0)).color(on(accent))).fill(accent).corner_radius(16).min_size(vec2(0.0, 32.0));
+                        if ui.add_enabled(!typed.trim().is_empty(), main).clicked() {
+                            save = true;
+                        }
+                        if ui.add(egui::Button::new(egui::RichText::new("Cancel").font(bold(14.0)).color(text)).frame(false).min_size(vec2(0.0, 32.0))).clicked() {
+                            cancel = true;
+                        }
+                    });
+                });
+            if save {
+                let name = typed.trim().to_string();
+                if !name.is_empty() {
+                    let done = format!("Renamed to {name}");
+                    let reload = uri.clone();
+                    self.edit("renamePlaylist", json!({"uri": uri, "name": name}), done, &[reload.as_str()]);
+                } else {
+                    self.rename_playlist = Some((uri, typed));
+                }
+            } else if !cancel && !modal.should_close() {
+                // Still typing: keep the draft for the next frame.
+                self.rename_playlist = Some((uri, typed));
+            }
+        }
+
+        if let Some((uri, name)) = self.delete_playlist.take() {
+            let mut delete = false;
+            let mut cancel = ctx.input(|i| i.key_pressed(Key::Escape));
+            let modal = egui::Modal::new(egui::Id::unique("tonebox-delete-playlist"))
+                .frame(Frame::new().fill(card).corner_radius(8).inner_margin(Margin::same(24)))
+                .show(ctx, |ui| {
+                    ui.set_width(400.0);
+                    ui.label(egui::RichText::new("Delete playlist?").font(bold(20.0)).color(text));
+                    ui.add_space(8.0);
+                    ui.label(egui::RichText::new(format!("\"{name}\" will be removed from your account. This can't be undone.")).font(regular(14.0)).color(sub));
+                    ui.add_space(20.0);
+                    ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
+                        ui.spacing_mut().item_spacing.x = 12.0;
+                        let main = egui::Button::new(egui::RichText::new("Delete").font(bold(14.0)).color(on(danger))).fill(danger).corner_radius(16).min_size(vec2(0.0, 32.0));
+                        if ui.add(main).clicked() {
+                            delete = true;
+                        }
+                        if ui.add(egui::Button::new(egui::RichText::new("Cancel").font(bold(14.0)).color(text)).frame(false).min_size(vec2(0.0, 32.0))).clicked() {
+                            cancel = true;
+                        }
+                    });
+                });
+            if delete {
+                let done = format!("Deleted {name}");
+                if self.route == Route::Open(uri.clone()) {
+                    self.go(Route::Home);
+                }
+                self.edit("deletePlaylist", json!(uri), done, &[]);
+            } else if !cancel && !modal.should_close() {
+                self.delete_playlist = Some((uri, name));
+            }
+        }
+    }
+
     fn screenshot_ready(&self) -> bool {
         match self.conn {
             Conn::Searching => false,
@@ -4722,13 +5107,13 @@ fn device_icon(kind: &str) -> Icon {
 fn device_kind(kind: &str) -> &'static str {
     match kind {
         "computer" => "Computer",
-        "smartphone" => "Telefoon",
+        "smartphone" => "Phone",
         "tablet" => "Tablet",
         "tv" | "castvideo" => "TV",
         "speaker" | "castaudio" | "avr" => "Speaker",
         "game_console" => "Console",
-        "automobile" => "Auto",
-        _ => "Apparaat",
+        "automobile" => "Car",
+        _ => "Device",
     }
 }
 
@@ -4841,6 +5226,8 @@ impl eframe::App for TonApp {
         self.pump(&ctx);
         self.engine_tick(&ctx);
         self.shortcuts(&ctx);
+        self.timers_tick(&ctx);
+        self.loop_tick();
         if self.state.playing && !ctx.input(|i| i.viewport().minimized.unwrap_or(false)) {
             ctx.request_repaint_after(self.playback_repaint_in(&ctx));
         }
@@ -4915,6 +5302,7 @@ impl eframe::App for TonApp {
         });
 
         self.resize_grips(&ctx, full);
+        self.playlist_dialog(&ctx);
         self.dup_dialog(&ctx);
         self.update_dialog(&ctx);
         self.device_panel(&ctx);
@@ -5007,6 +5395,10 @@ impl eframe::App for TonApp {
             self.lyrics_watch = want;
             self.bridge.send(Cmd::LyricsWatch(want));
         }
+        // The mini player is a second window too, drawn the same way.
+        if self.screenshot.is_none() {
+            self.mini_window(&ctx);
+        }
         let _ = self.screenshot_ready();
     }
 
@@ -5034,6 +5426,252 @@ impl Drop for TonApp {
         }
         // Spotify keeps running: hand its window back so it can still be found and closed.
         engine::release_windows();
+    }
+}
+
+// ------------------------------------------------------------------ extras
+// What a listener had to install a Spicetify extension for, kept inside Tonebox: a sleep timer, a
+// reminder that starts a song, an A–B loop, a mini player and the listening figures. Each one keeps
+// its own logic beside this file; the window only presses the player's own buttons, so Spotify keeps
+// doing the playing.
+impl TonApp {
+    /// The menu behind Extras in the top bar.
+    fn extras_menu(&mut self, ui: &mut egui::Ui) {
+        let now = Instant::now();
+        let sub = self.c("subtext");
+        if let Some(left) = self.timers.sleep_left(now) {
+            ui.label(egui::RichText::new(format!("Sleep in {}", crate::timers::clock(left))).font(regular(12.0)).color(sub));
+        }
+        if let Some(left) = self.timers.remind_left(now) {
+            ui.label(egui::RichText::new(format!("Reminder in {}", crate::timers::clock(left))).font(regular(12.0)).color(sub));
+        }
+        ui.menu_button("Sleep timer", |ui| {
+            for (mins, label) in [(15u64, "15 minutes"), (30, "30 minutes"), (45, "45 minutes"), (60, "1 hour")] {
+                if ui.button(label).clicked() {
+                    self.timers.sleep_in(now, Duration::from_secs(mins * 60), label);
+                    crate::logger::info(&format!("sleep timer: {label}"));
+                    self.notify(format!("Pausing in {label}"));
+                    ui.close();
+                }
+            }
+            if ui.button("End of this song").clicked() {
+                let (pos, dur) = (self.progress_ms(), self.state.dur);
+                self.timers.sleep_at_song_end(now, pos, dur);
+                crate::logger::info("sleep timer: the end of this song");
+                self.notify("Pausing when this song ends");
+                ui.close();
+            }
+            if ui.button("Off").clicked() {
+                let had = self.timers.cancel_sleep();
+                crate::logger::info("sleep timer: off");
+                self.notify(if had { "Sleep timer off" } else { "No sleep timer was set" });
+                ui.close();
+            }
+        });
+        let (uri, name) = (self.state.uri.clone(), self.state.name.clone());
+        ui.menu_button("Remind me of this song", |ui| {
+            if uri.is_empty() || self.state.ad {
+                ui.label("Play a song first");
+                return;
+            }
+            ui.label(egui::RichText::new(&name).font(regular(12.0)).color(sub));
+            for (mins, label) in [(5u64, "in 5 minutes"), (15, "in 15 minutes"), (30, "in 30 minutes"), (60, "in 1 hour")] {
+                if ui.button(label).clicked() {
+                    self.timers.remind_in(now, Duration::from_secs(mins * 60), &uri, &name);
+                    crate::logger::info(&format!("reminder: {name} {label}"));
+                    self.notify(format!("Will play {name} {label}"));
+                    ui.close();
+                }
+            }
+            if ui.button("Cancel the reminder").clicked() {
+                let had = self.timers.cancel_remind();
+                crate::logger::info("reminder: cancelled");
+                self.notify(if had { "Reminder cancelled" } else { "No reminder was set" });
+                ui.close();
+            }
+        });
+        ui.menu_button(format!("Loop · {}", self.ab.label()), |ui| {
+            let here = self.progress_ms();
+            if ui.button(format!("Mark A at {}", fmt_ms(here))).clicked() {
+                let msg = self.ab.set_a(here);
+                crate::logger::info(&format!("loop: {msg}"));
+                self.notify(msg);
+                ui.close();
+            }
+            if ui.button(format!("Mark B at {}", fmt_ms(here))).clicked() {
+                match self.ab.set_b(here) {
+                    Ok(msg) => {
+                        crate::logger::info(&format!("loop: {msg}"));
+                        self.notify(msg);
+                    }
+                    Err(e) => self.notify(e),
+                }
+                ui.close();
+            }
+            if ui.button("Clear the loop").clicked() {
+                let had = self.ab.clear();
+                crate::logger::info("loop: cleared");
+                self.notify(if had { "Loop cleared" } else { "No loop was set" });
+                ui.close();
+            }
+        });
+        ui.separator();
+        if ui.button(if self.mini.open { "Close the mini player" } else { "Mini player" }).clicked() {
+            let on = !self.mini.open;
+            self.set_mini_player(on);
+            ui.close();
+        }
+        if ui.button("Your listening").clicked() {
+            self.go(Route::Stats);
+            ui.close();
+        }
+    }
+
+    /// Opens or closes the mini window, and keeps that choice for the next start.
+    fn set_mini_player(&mut self, on: bool) {
+        if self.mini.open == on {
+            return;
+        }
+        self.mini.open = on;
+        self.settings.mini_player = on;
+        self.settings.mini_rect = self.mini.rect;
+        self.save_settings();
+        crate::logger::info(if on { "mini player: opened" } else { "mini player: closed" });
+    }
+
+    /// The small window that stays on top of other windows: cover, song, a progress line and the
+    /// three buttons. It comes back where it stood, like the lyrics window.
+    fn mini_window(&mut self, ctx: &egui::Context) {
+        if !self.mini.open {
+            return;
+        }
+        let id = egui::ViewportId::from_hash_of("tonebox-mini-window");
+        let [x, y, _, _] = self.mini.rect;
+        let [w, h] = crate::mini::Mini::size(self.mini.rect);
+        let mut builder = egui::ViewportBuilder::default()
+            .with_title(crate::mini::Mini::caption(&self.state))
+            .with_app_id("tonebox-mini")
+            .with_inner_size([w, h])
+            .with_min_inner_size([300.0, 120.0])
+            .with_resizable(true)
+            .with_decorations(true)
+            .with_window_level(egui::WindowLevel::AlwaysOnTop)
+            .with_icon(std::sync::Arc::new(logo_icon()));
+        if x.is_finite() && y.is_finite() && (x.abs() > 1.0 || y.abs() > 1.0) {
+            builder = builder.with_position([x, y]);
+        }
+        let app: &mut TonApp = self;
+        ctx.show_viewport_immediate(id, builder, |ctx, _class| {
+            let bg = app.c("main");
+            egui::CentralPanel::default().frame(Frame::NONE.fill(bg)).show(ctx, |ui| {
+                let st = app.state.clone();
+                let pos = app.progress_ms();
+                let pal = app.pal.clone();
+                for act in crate::mini::body(ui, &st, pos, &mut app.images, &pal) {
+                    match act {
+                        crate::mini::Action::Toggle => app.control("toggle", json!(null)),
+                        crate::mini::Action::Next => app.control("next", json!(null)),
+                        crate::mini::Action::Prev => app.control("prev", json!(null)),
+                        crate::mini::Action::Heart => app.control("heart", json!(null)),
+                        crate::mini::Action::OpenAlbum => {
+                            if !st.album.uri.is_empty() {
+                                app.go(Route::Open(st.album.uri.clone()));
+                            }
+                        }
+                        crate::mini::Action::Seek(f) => {
+                            let ms = f * st.dur;
+                            app.state.pos = ms;
+                            app.state_at = Instant::now();
+                            app.control("seek", json!(ms as i64));
+                        }
+                    }
+                }
+            });
+            if ctx.input(|i| i.viewport().close_requested()) {
+                app.set_mini_player(false);
+            }
+            if let Some(o) = ctx.input(|i| i.viewport().outer_rect) {
+                app.mini.rect[0] = o.left();
+                app.mini.rect[1] = o.top();
+            }
+            if let Some(r) = ctx.input(|i| i.viewport().inner_rect) {
+                app.mini.rect[2] = r.width();
+                app.mini.rect[3] = r.height();
+            }
+            let moved = app.mini.rect.iter().zip(app.settings.mini_rect.iter()).any(|(a, b)| (a - b).abs() > 1.0);
+            if moved && app.mini_saved_at.elapsed() > Duration::from_secs(2) {
+                app.settings.mini_rect = app.mini.rect;
+                app.save_settings();
+                app.mini_saved_at = Instant::now();
+            }
+        });
+    }
+
+    /// The two clocks: what came due is done here, through the player's own buttons.
+    fn timers_tick(&mut self, ctx: &egui::Context) {
+        if !self.timers.busy() {
+            return;
+        }
+        let due = self.timers.tick(Instant::now());
+        for act in due {
+            match act {
+                crate::timers::Action::Pause => {
+                    crate::logger::info("sleep timer: paused");
+                    if self.state.playing {
+                        self.control("toggle", json!(null));
+                    }
+                }
+                crate::timers::Action::Play(uri) => {
+                    crate::logger::info(&format!("reminder: playing {uri}"));
+                    self.play(&uri, None);
+                }
+                crate::timers::Action::Notify(msg) => self.notify(msg),
+            }
+        }
+        // The countdown in the top bar has to keep moving.
+        ctx.request_repaint_after(Duration::from_millis(500));
+    }
+
+    /// The A–B loop: when the song passes B, it goes back to A, once, not on every frame.
+    fn loop_tick(&mut self) {
+        if !self.state.playing || self.state.ad {
+            return;
+        }
+        let Some(to) = self.ab.wrap(self.progress_ms()) else { return };
+        if self.loop_at.elapsed() < Duration::from_millis(700) {
+            return;
+        }
+        self.loop_at = Instant::now();
+        self.state.pos = to;
+        self.state_at = Instant::now();
+        self.control("seek", json!(to as i64));
+        crate::logger::info(&format!("loop: back to {to:.0} ms"));
+    }
+
+    /// The Stats page: figures made from the two lists Spotify already gave us.
+    fn stats_page(&mut self, ui: &mut Ui) {
+        if !self.pages.contains_key(LIKED) {
+            self.pages.insert(LIKED.into(), PageData::Loading);
+            self.bridge.send(Cmd::Open(LIKED.into()));
+        }
+        if !self.stats_asked {
+            self.stats_asked = true;
+            self.bridge.send(Cmd::Recent);
+        }
+        let liked = match self.pages.get(LIKED) {
+            Some(PageData::Ready(c)) => c.tracks.clone(),
+            _ => Vec::new(),
+        };
+        let recent = self.recent.clone();
+        let key = format!("{}:{}", liked.len(), recent.len());
+        if self.stats.is_none() || self.stats_key != key {
+            let s = crate::stats::build(&liked, &recent);
+            crate::logger::info(&format!("stats: {} liked songs, {} played lately", s.liked, s.recent));
+            self.stats = Some(s);
+            self.stats_key = key;
+        }
+        let s = self.stats.clone().unwrap_or_default();
+        crate::stats::page(ui, &s, &self.pal);
     }
 }
 
