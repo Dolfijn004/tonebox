@@ -1,9 +1,10 @@
 //! "Make it yours": one panel with everything that changes how Tonebox looks and behaves.
 //!
-//! It is opened by the sliders button in the top bar, left of the Spicetify button, and it floats
-//! under the top-right buttons. Every row saves the same setting the rest of the app reads, so the
-//! panel and the pages behind it always agree. The theme cards paint their own colours, which means
-//! a card looks like the theme it offers, whatever theme is in use.
+//! It is opened by the sliders button in the top bar, and it floats under the top-right buttons.
+//! Every row saves the same setting the rest of the app reads, so the panel and the pages behind it
+//! always agree. The theme cards paint their own colours, which means a card looks like the theme it
+//! offers, whatever theme is in use. This panel is the one way in to everything that changes Tonebox
+//! and Spotify's engine: the buttons that used to sit next to it now have a row of their own here.
 
 use super::*;
 
@@ -69,6 +70,11 @@ pub fn draw(app: &mut TonApp, ctx: &egui::Context) {
                         app.go(Route::Settings);
                     }
                     ui.label(egui::RichText::new("Stream and download quality, volume normalisation, crossfade, autoplay and the equaliser.").font(regular(12.0)).color(sub));
+                    ui.label(
+                        egui::RichText::new("On the free plan Spotify plays its ads in its own engine. Tonebox never skips, mutes or hides that audio.")
+                            .font(regular(11.0))
+                            .color(with_alpha(sub, 0.85)),
+                    );
 
                     heading(ui, "Window", sub);
                     let mut save = false;
@@ -109,6 +115,41 @@ pub fn draw(app: &mut TonApp, ctx: &egui::Context) {
                     if save {
                         app.save_settings();
                     }
+                    // The way to Spotify's own window, for the things only it can do: the Marketplace
+                    // and its settings. It used to sit behind the Spicetify button.
+                    ui.horizontal_wrapped(|ui| {
+                        if pill(ui, "Show Spotify's window", Color32::TRANSPARENT, text, Some(sub))
+                            .on_hover_text("For the Marketplace and the settings that only exist inside Spotify.")
+                            .clicked()
+                        {
+                            app.panel_open = false;
+                            app.show_engine();
+                        }
+                        if pill(ui, "Hide it again", Color32::TRANSPARENT, text, Some(sub)).clicked() {
+                            app.hide_engine();
+                        }
+                    });
+                    let apps = app.info.as_ref().map(|i| i.apps.clone()).unwrap_or_else(|| app.setup.custom_apps.clone());
+                    let what = if apps.is_empty() {
+                        "Custom apps: none installed.".to_string()
+                    } else {
+                        format!("Custom apps: {}.", apps.join(", "))
+                    };
+                    ui.label(egui::RichText::new(what).font(regular(11.0)).color(with_alpha(sub, 0.85)));
+
+                    heading(ui, "Extensions", sub);
+                    if pill(ui, "Open extensions", app.c("button"), on(app.c("button")), None)
+                        .on_hover_text("Spicetify extensions: which ones are really there, what each one does, where its controls are, and install or remove.")
+                        .clicked()
+                    {
+                        app.panel_open = false;
+                        app.go(Route::Extensions);
+                    }
+                    ui.label(
+                        egui::RichText::new("They run inside Spotify's engine. A row says installed only when its file is really there.")
+                            .font(regular(12.0))
+                            .color(sub),
+                    );
 
                     heading(ui, "Your own style", sub);
                     let mut save = false;
@@ -244,7 +285,11 @@ fn themes(app: &mut TonApp, ui: &mut Ui, ctx: &egui::Context, text: Color32, sub
             app.save_settings();
             app.apply_theme(ctx);
         }
-        if pill(ui, "More theme options", Color32::TRANSPARENT, accent, None).clicked() {
+        // The Spicetify theme and scheme picker, and the page that installs and removes extensions.
+        if pill(ui, "Spicetify themes and extensions", Color32::TRANSPARENT, accent, None)
+            .on_hover_text("Every Spicetify theme with its schemes, and the Extensions page")
+            .clicked()
+        {
             app.panel_open = false;
             app.go(Route::Spicetify);
         }

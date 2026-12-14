@@ -24,7 +24,6 @@ pub enum Icon {
     Back,
     Forward,
     Clock,
-    Palette,
     /// Three slider tracks: everything that changes how Tonebox looks and behaves.
     Sliders,
     Check,
@@ -179,13 +178,6 @@ pub fn paint(p: &Painter, rect: Rect, icon: Icon, color: Color32) {
             p.circle_stroke(c, w * 0.42, Stroke::new(s.width * 0.8, color));
             p.line_segment([c, c + vec2(0.0, -w * 0.26)], Stroke::new(s.width * 0.8, color));
             p.line_segment([c, c + vec2(w * 0.18, w * 0.1)], Stroke::new(s.width * 0.8, color));
-        }
-        Icon::Palette => {
-            let c = r.center();
-            p.circle_stroke(c, w * 0.42, s);
-            for (dx, dy) in [(-0.18, -0.12), (0.02, -0.24), (0.2, -0.08), (0.16, 0.16)] {
-                p.circle_filled(c + vec2(dx * w, dy * w), w * 0.07, color);
-            }
         }
         Icon::Sliders => {
             for (y, knob) in [(0.24, 0.38), (0.5, 0.66), (0.76, 0.3)] {

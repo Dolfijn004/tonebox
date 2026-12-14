@@ -2109,11 +2109,9 @@ impl TonApp {
             if bug_resp.clicked() {
                 self.go(Route::Report);
             }
+            // One way in to the settings: "Make it yours". Its rows open the Spicetify themes, the
+            // Extensions page and Spotify's own window, so no button of its own is needed here.
             panel::toggle_button(self, ui);
-            let pal_resp = icon_button(ui, Icon::Palette, 32.0, 0.6, if matches!(self.route, Route::Spicetify | Route::Extensions) { self.c("accent") } else { sub }, text, true).on_hover_text("Spicetify themes and extensions");
-            if pal_resp.clicked() {
-                self.go(Route::Spicetify);
-            }
             if let Some(rel) = self.update_available.clone() {
                 let lbl = format!("Update v{}", rel.version);
                 let btn = egui::Button::new(egui::RichText::new(lbl).font(bold(12.0)).color(on(self.c("accent"))))
