@@ -16,6 +16,7 @@ use crate::custom;
 use crate::glyphs;
 use crate::engine;
 use crate::extensions;
+use crate::fullscreen;
 use crate::bridge::{self, Bridge, Card, Cmd, Collection, Conn, Device, Devices, Evt, Info, PlayerState, SearchResult, Track};
 use crate::icons::{self, Icon};
 use crate::images::Images;
@@ -489,6 +490,9 @@ pub struct TonApp {
     mini: crate::mini::Mini,
     /// When the mini window's spot was last written down.
     mini_saved_at: Instant,
+    /// The screen-filling view of the song is open (see fullscreen.rs). It is not kept between
+    /// starts: it belongs to the extension, and the extension decides whether its button exists.
+    fullscreen_open: bool,
     /// The song the A–B loop was marked on: a new song ends it.
     loop_song: String,
     /// The one-minute warning for a timer or reminder was given.
@@ -651,6 +655,7 @@ impl TonApp {
             stats_asked: false,
             mini: crate::mini::Mini { open: false, rect: [0.0, 0.0, 368.0, 132.0] },
             mini_saved_at: Instant::now(),
+            fullscreen_open: false,
             loop_song: String::new(),
             timer_warned: false,
         };
@@ -1703,6 +1708,12 @@ impl TonApp {
         }
         let input = ctx.input(|i| i.clone());
         let pressed = |k: Key, m: Modifiers| input.events.iter().any(|e| matches!(e, egui::Event::Key { key, pressed: true, modifiers, .. } if *key == k && modifiers.matches_logically(m)));
+        // Escape leaves the full screen first, before it clears a selected song.
+        if self.fullscreen_open && pressed(Key::Escape, Modifiers::NONE) {
+            self.fullscreen_open = false;
+            crate::logger::info("full screen: closed with Escape");
+            return;
+        }
         let ctrl = Modifiers::COMMAND;
         let alt_shift = Modifiers::ALT | Modifiers::SHIFT;
         if pressed(Key::Space, Modifiers::NONE) {
@@ -4877,6 +4888,16 @@ impl TonApp {
         let right = Rect::from_min_max(pos2(rect.right() - 336.0, rect.top()), pos2(rect.right() - 8.0, rect.bottom()));
         ui.scope_builder(UiBuilder::new().max_rect(right).layout(egui::Layout::right_to_left(egui::Align::Center)), |ui| {
             ui.spacing_mut().item_spacing.x = 4.0;
+            // Full App Display: the button sits at the far right, right of the volume bar, and it
+            // exists only while its extension is on.
+            if fullscreen::icon_visible(&self.setup) {
+                let open = self.fullscreen_open;
+                let r = icon_button(ui, if open { Icon::Collapse } else { Icon::Expand }, 32.0, 0.5, if open { self.c("accent") } else { sub }, text, true);
+                if r.on_hover_text(if open { "Leave the full screen (Escape)" } else { "Full screen" }).clicked() {
+                    self.fullscreen_open = !open;
+                    crate::logger::info(if open { "full screen: closed" } else { "full screen: opened" });
+                }
+            }
             let vol = self.vol_drag.map(|(v, _)| v as f64).unwrap_or(st.vol);
             let (resp, f) = slider_bar(ui, 93.0, vol as f32, with_alpha(sub, 0.3), text, self.c("accent"), text, enabled);
             // Scrolling over the volume bar (or its speaker button) turns it up or down.
@@ -4944,6 +4965,41 @@ impl TonApp {
                 self.save_settings();
             }
         });
+    }
+
+    /// The screen-filling view of the song that plays (see fullscreen.rs). It closes on Escape, on
+    /// its own close button, and on a second click on the button in the player bar.
+    fn fullscreen_view(&mut self, ctx: &egui::Context, rect: Rect) {
+        if !fullscreen::view_open(self.fullscreen_open, fullscreen::extension_on(&self.setup)) {
+            return;
+        }
+        let pos = self.progress_ms();
+        let mut actions: Vec<fullscreen::Action> = Vec::new();
+        egui::Area::new(egui::Id::new("tonebox-fullscreen"))
+            .order(egui::Order::Foreground)
+            .fixed_pos(rect.min)
+            .show(ctx, |ui| {
+                ui.set_min_size(rect.size());
+                actions = fullscreen::body(ui, rect, &self.state, pos, &mut self.images, &self.pal);
+            });
+        for a in actions {
+            match a {
+                fullscreen::Action::Toggle => self.control("toggle", json!(null)),
+                fullscreen::Action::Next => self.control("next", json!(null)),
+                fullscreen::Action::Prev => self.control("prev", json!(null)),
+                fullscreen::Action::Heart => self.control("heart", json!(null)),
+                fullscreen::Action::Seek(f) => {
+                    let ms = f * self.state.dur;
+                    self.state.pos = ms;
+                    self.state_at = Instant::now();
+                    self.control("seek", json!(ms as i64));
+                }
+                fullscreen::Action::Close => {
+                    self.fullscreen_open = false;
+                    crate::logger::info("full screen: closed");
+                }
+            }
+        }
     }
 
     /// Spotify's "Connect to a device" list, above the device button in the player bar.
@@ -5302,6 +5358,12 @@ impl eframe::App for TonApp {
             trace(&format!("frame {}", self.frame));
         }
         self.pump(&ctx);
+        // The full screen belongs to its extension: switching that off closes the view at once,
+        // whether the switch was in this window, in Spotify's Marketplace or in a file.
+        if self.fullscreen_open && !fullscreen::extension_on(&self.setup) {
+            self.fullscreen_open = false;
+            crate::logger::info("full screen: the extension is off, so the view closed");
+        }
         self.engine_tick(&ctx);
         self.shortcuts(&ctx);
         self.timers_tick(&ctx);
@@ -5388,6 +5450,10 @@ impl eframe::App for TonApp {
         self.update_dialog(&ctx);
         self.device_panel(&ctx);
         panel::draw(self, &ctx);
+        // Full App Display: the screen-filling view of the song, above the panels and below the
+        // player bar, so the button that opened it stays in reach.
+        let view = Rect::from_min_max(full.min, pos2(full.right(), full.bottom() - NOW_PLAYING_BAR_HEIGHT - gap));
+        self.fullscreen_view(&ctx, view);
 
         // Drag ghost: the song being dragged follows the pointer, like Spotify's own.
         if let Some(d) = egui::DragAndDrop::payload::<DragSongs>(&ctx) {

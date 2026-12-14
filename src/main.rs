@@ -9,6 +9,7 @@ mod custom;
 mod glyphs;
 mod engine;
 mod extensions;
+mod fullscreen;
 mod icons;
 mod images;
 mod log_report;

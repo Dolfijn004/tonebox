@@ -53,6 +53,10 @@ pub enum Icon {
     /// Restore: a square with a second one behind it.
     Restore,
     Bars,
+    /// Four corners turned outward: the way to the full screen.
+    Expand,
+    /// Four corners turned inward: the way back out of the full screen.
+    Collapse,
 }
 
 fn pts(r: Rect, list: &[(f32, f32)]) -> Vec<Pos2> {
@@ -284,6 +288,17 @@ pub fn paint(p: &Painter, rect: Rect, icon: Icon, color: Color32) {
             for (i, h) in [0.55, 0.85, 0.4, 0.7].iter().enumerate() {
                 let x = 0.12 + i as f32 * 0.22;
                 p.rect_filled(Rect::from_min_max(r.lerp_inside(vec2(x, 0.9 - h)), r.lerp_inside(vec2(x + 0.14, 0.9))), 0.5, color);
+            }
+        }
+        Icon::Expand | Icon::Collapse => {
+            // Four corners: outward for the full screen, inward for the way back.
+            let out = icon == Icon::Expand;
+            for (x, y) in [(0.1, 0.1), (0.9, 0.1), (0.1, 0.9), (0.9, 0.9)] {
+                let (ix, iy) = (if x < 0.5 { 0.36 } else { 0.64 }, if y < 0.5 { 0.36 } else { 0.64 });
+                let (corner, inner) = if out { ((x, y), (ix, iy)) } else { ((ix, iy), (x, y)) };
+                let c = r.lerp_inside(vec2(corner.0, corner.1));
+                p.line_segment([c, r.lerp_inside(vec2(inner.0, corner.1))], s);
+                p.line_segment([c, r.lerp_inside(vec2(corner.0, inner.1))], s);
             }
         }
     }

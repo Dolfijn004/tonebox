@@ -77,8 +77,8 @@ pub const KNOWN: &[Known] = &[
     Known {
         file: "fullAppDisplay.js",
         title: "Full App Display",
-        origin: Origin::Spicetify,
-        summary: "Toont een groot scherm met hoes en titel in Spotify's eigen venster. Tonebox is zelf al zo'n scherm, dus je hebt hem hier niet nodig.",
+        origin: Origin::Tonebox,
+        summary: "Tonebox's own full screen: the cover large, with the title, the artist, the progress line and the buttons. Its button sits in the player bar, right of the volume bar, and Escape closes the view.",
     },
     Known {
         file: "keyboardShortcut.js",
@@ -156,10 +156,15 @@ pub fn notice(file: &str) -> Option<&'static str> {
 /// asks for it. Written for Tonebox under its MIT licence; no other adapter is copied.
 pub const WEB_NOWPLAYING: &str = include_str!("../extensions/webnowplaying.js");
 
+/// Tonebox's own Full App Display, kept next to this source. The view itself is drawn by
+/// `fullscreen.rs`; this file is the extension that switches it on in Spotify's page.
+pub const FULL_APP_DISPLAY: &str = include_str!("../extensions/fullAppDisplay.js");
+
 /// The file Tonebox itself can write, if an extension has no Marketplace link.
 pub fn bundled(file: &str) -> Option<&'static str> {
     match file {
         "webnowplaying.js" => Some(WEB_NOWPLAYING),
+        "fullAppDisplay.js" => Some(FULL_APP_DISPLAY),
         _ => None,
     }
 }
@@ -588,6 +593,18 @@ mod tests {
             assert!(known(file).is_some(), "{file} is named");
         }
         assert_eq!(known("webnowplaying.js").map(|k| k.origin), Some(Origin::Tonebox));
+        assert_eq!(known("fullAppDisplay.js").map(|k| k.origin), Some(Origin::Tonebox));
+    }
+
+    /// Full App Display is Tonebox's own extension: its row says so, and Tonebox's own file is
+    /// enough to put it back when the file is gone.
+    #[test]
+    fn full_app_display_is_tonebox_own_extension() {
+        let list = rows(&SpicetifySetup::default(), &["fullAppDisplay.js".into()], &BTreeMap::new());
+        let row = list.iter().find(|r| r.file == "fullAppDisplay.js").expect("the Full App Display row");
+        assert_eq!(row.origin, Origin::Tonebox);
+        assert!(row.bundled && row.fixable(), "Tonebox carries its own file");
+        assert!(row.summary.contains("full screen"), "the row says what it does");
     }
 
     /// WebNowPlaying has no Marketplace link on this PC. Tonebox's own file must be enough to put it
