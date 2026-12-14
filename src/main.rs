@@ -34,6 +34,13 @@ fn main() -> eframe::Result {
     app::trace("start");
     let args: Vec<String> = std::env::args().collect();
     let screenshot = args.iter().position(|a| a == "--screenshot").and_then(|i| args.get(i + 1)).map(PathBuf::from);
+    // --size 1440x1700 makes a taller window, so one screenshot can hold a long panel.
+    let size = args
+        .iter()
+        .position(|a| a == "--size")
+        .and_then(|i| args.get(i + 1))
+        .and_then(|s| s.split_once('x'))
+        .and_then(|(w, h)| Some([w.parse::<f32>().ok()?, h.parse::<f32>().ok()?]));
     // One Tonebox at a time, and the window guard runs before Spotify can show anything.
     if screenshot.is_none() {
         if engine::already_running() {
@@ -52,7 +59,7 @@ fn main() -> eframe::Result {
         .with_decorations(false)
         // Linux: the window's id, matching the menu entry (tonebox.desktop).
         .with_app_id("tonebox")
-        .with_inner_size([1440.0, 900.0])
+        .with_inner_size(size.unwrap_or([1440.0, 900.0]))
         .with_min_inner_size([800.0, 600.0])
         .with_icon(std::sync::Arc::new(app::logo_icon()));
     if screenshot.is_some() {

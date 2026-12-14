@@ -747,6 +747,10 @@ impl TonApp {
                 }
             }
         }
+        // --panel opens the "Make it yours" panel at start, so a screenshot can show it.
+        if std::env::args().any(|a| a == "--panel") {
+            app.panel_open = true;
+        }
         // TONEBOX_THEME draws one theme without saving it, so a screenshot can show any theme.
         if let Ok(t) = std::env::var("TONEBOX_THEME") {
             if crate::themes::find(&t).is_some() {
@@ -5397,6 +5401,12 @@ impl eframe::App for TonApp {
                     self.frame >= 120 && self.splash_gone() && self.stats.is_some() && !self.recent.is_empty()
                 } else if self.route == Route::Report {
                     self.frame >= 120 && self.splash_gone() && !self.report.is_scanning()
+                } else if let Route::Open(u) = &self.route {
+                    // A playlist comes from Spotify: wait until its tracks are in, not just the library.
+                    self.frame >= 120
+                        && self.splash_gone()
+                        && matches!(self.pages.get(u), Some(PageData::Ready(_)) | Some(PageData::Failed(_)))
+                        && self.images.pending() == 0
                 } else {
                     self.frame >= 120 && self.splash_gone() && (self.conn != Conn::Searching && {
                         let r = match self.conn {

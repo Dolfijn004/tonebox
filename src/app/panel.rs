@@ -47,7 +47,21 @@ pub fn draw(app: &mut TonApp, ctx: &egui::Context) {
                 ui.add_space(2.0);
                 ui.label(egui::RichText::new("Everything that changes how Tonebox looks and behaves, in one place.").font(regular(12.0)).color(sub));
                 ui.add_space(10.0);
-                egui::ScrollArea::vertical().id_salt("make-it-yours-scroll").max_height(max_h).auto_shrink([false, true]).show(ui, |ui| {
+                // The list needs a real height, or it stops after a few rows. Keep it inside the window.
+                let cap = max_h.min(ctx.content_rect().height() - 80.0).max(220.0);
+                // --panel-scroll N starts the list N rows down, so a screenshot can show the bottom.
+                let start_row = std::env::args()
+                    .position(|a| a == "--panel-scroll")
+                    .and_then(|i| std::env::args().nth(i + 1))
+                    .and_then(|v| v.parse::<f32>().ok())
+                    .unwrap_or(0.0);
+                let mut list = egui::ScrollArea::vertical().id_salt("make-it-yours-scroll").max_height(cap).auto_shrink([false, true]);
+                if start_row > 0.0 {
+                    list = list.vertical_scroll_offset(start_row * 30.0);
+                }
+                list.show(ui, |ui| {
+                  // Paint the list's own paper, so no white gap shows under the rows.
+                  Frame::new().fill(card).show(ui, |ui| {
                     themes(app, ui, ctx, text, sub);
                     heading(ui, "Audio and playback", sub);
                     if pill(ui, "Spotify settings", app.c("button"), on(app.c("button")), None).clicked() {
@@ -135,6 +149,7 @@ pub fn draw(app: &mut TonApp, ctx: &egui::Context) {
 
                     ui.add_space(14.0);
                     ui.label(egui::RichText::new(format!("Tonebox {}", updater::CURRENT_VERSION)).font(regular(11.0)).color(with_alpha(sub, 0.8)));
+                  });
                 });
             });
         });
