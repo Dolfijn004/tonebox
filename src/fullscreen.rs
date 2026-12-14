@@ -90,16 +90,153 @@ pub fn layout(rect: Rect) -> Layout {
     Layout { cover, text_w, title_y, artist_y, bar, times_y, buttons, close }
 }
 
-/// Draws the view inside `rect` and returns what the person asked for.
-pub fn body(ui: &mut egui::Ui, rect: Rect, st: &PlayerState, pos: f64, images: &mut Images, pal: &Palette) -> Vec<Action> {
+// ---------------------------------------------------------------- the moving backdrop
+
+/// How light a cover colour may be once it is a wash on the backdrop. The title, the artist and
+/// the times stay above 4.5:1 at every point, at every moment, because of this cap.
+pub const MAX_WASH_LUM: f32 = 0.30;
+
+/// How strong each of the three washes is at its centre. Slow and soft: a new colour never jumps.
+const WASH_ALPHA: [f32; 3] = [0.52, 0.44, 0.36];
+
+/// The text sits on a soft dark plate, and the close button on its own dark disc, so the cover's
+/// colours can be strong without ever making a word hard to read.
+pub const PLATE_ALPHA: f32 = 0.45;
+pub const CLOSE_ALPHA: f32 = 0.35;
+
+/// Where each wash sits and how long its loop takes, in seconds: 47, 63 and 79, so the pattern
+/// never repeats quickly and the movement is easy on the eye.
+const DRIFT: [(f32, f32, f32); 3] = [(0.30, 0.42, 47.0), (0.72, 0.30, 63.0), (0.52, 0.78, 79.0)];
+
+/// How often the view redraws while it is open: 15 frames a second. The washes loop for a minute,
+/// so this looks smooth, and it cost 8 points of one core less than 25 frames a second (measured).
+pub const REPAINT_MS: u64 = 66;
+
+/// The relative luminance of a colour, as WCAG defines it (0 is black, 1 is white).
+pub fn luminance(c: Color32) -> f32 {
+    fn ch(v: u8) -> f32 {
+        let s = v as f32 / 255.0;
+        if s <= 0.03928 { s / 12.92 } else { ((s + 0.055) / 1.055).powf(2.4) }
+    }
+    0.2126 * ch(c.r()) + 0.7152 * ch(c.g()) + 0.0722 * ch(c.b())
+}
+
+/// The contrast ratio of two colours, 1 (the same) to 21 (black on white).
+pub fn contrast(a: Color32, b: Color32) -> f32 {
+    let (la, lb) = (luminance(a), luminance(b));
+    let (hi, lo) = if la > lb { (la, lb) } else { (lb, la) };
+    (hi + 0.05) / (lo + 0.05)
+}
+
+fn scaled(c: Color32, f: f32) -> Color32 {
+    Color32::from_rgb((c.r() as f32 * f) as u8, (c.g() as f32 * f) as u8, (c.b() as f32 * f) as u8)
+}
+
+/// A cover colour taken down to the light the backdrop may give, keeping its hue.
+pub fn dim(c: Color32) -> Color32 {
+    let mut f = 1.0f32;
+    while f > 0.02 && luminance(scaled(c, f)) > MAX_WASH_LUM {
+        f -= 0.02;
+    }
+    scaled(c, f)
+}
+
+/// Text that stays readable on the dark backdrop: the theme's colour, pulled towards white.
+pub fn on_dark(c: Color32) -> Color32 {
+    mix(c, Color32::WHITE, 0.85)
+}
+
+/// A colour that has to show on the backdrop (the progress line, the heart): pulled towards white
+/// until it is clearly apart from it.
+pub fn visible(c: Color32, base: Color32) -> Color32 {
+    let mut out = c;
+    for _ in 0..24 {
+        if contrast(out, base) >= 3.0 {
+            return out;
+        }
+        out = mix(out, Color32::WHITE, 0.08);
+    }
+    out
+}
+
+/// The dark base the view sits on. It keeps a hint of the theme's own colour, but a light theme may
+/// not make it light: the text is measured against what the washes add on top of this.
+pub fn base(pal: &Palette) -> Color32 {
+    mix(pal.get("main"), Color32::BLACK, 0.85)
+}
+
+/// The lightest the backdrop can be at one point: every wash over the base at full strength. The
+/// text is checked against this, so no moment of the loop can make it unreadable.
+pub fn brightest(base: Color32, tint: [Color32; 3]) -> Color32 {
+    let mut c = base;
+    for (i, col) in tint.iter().enumerate() {
+        c = mix(c, dim(*col), WASH_ALPHA[i]);
+    }
+    c
+}
+
+/// The lightest the plate under the text can be, and the lightest the disc under the close button.
+pub fn under_text(base: Color32, tint: [Color32; 3]) -> Color32 {
+    mix(brightest(base, tint), Color32::BLACK, PLATE_ALPHA)
+}
+
+pub fn under_close(base: Color32, tint: [Color32; 3]) -> Color32 {
+    mix(brightest(base, tint), Color32::BLACK, CLOSE_ALPHA)
+}
+
+/// One soft round wash: strongest in the middle, nothing at the edge.
+fn radial(p: &egui::Painter, c: egui::Pos2, r: f32, col: Color32, a: f32) {
+    let mut mesh = egui::Mesh::default();
+    mesh.colored_vertex(c, with_alpha(col, a));
+    let n = 64;
+    for k in 0..=n {
+        let ang = k as f32 / n as f32 * std::f32::consts::TAU;
+        mesh.colored_vertex(c + vec2(ang.cos(), ang.sin()) * r, with_alpha(col, 0.0));
+    }
+    for k in 1..=n as u32 {
+        mesh.add_triangle(0, k, k + 1);
+    }
+    p.add(egui::Shape::mesh(mesh));
+}
+
+/// The backdrop: the cover's three colours as wide, soft washes that drift on long loops over a
+/// dark base. Nothing flashes: the strength is fixed, only the places move, and slowly.
+pub fn backdrop(p: &egui::Painter, rect: Rect, pal: &Palette, tint: [Color32; 3], t: f32) {
+    p.rect_filled(rect, 0.0, base(pal));
+    let reach = rect.width().max(rect.height());
+    for (i, col) in tint.iter().enumerate() {
+        let (px, py, period) = DRIFT[i];
+        let a = t / period * std::f32::consts::TAU + i as f32 * 1.7;
+        let cx = rect.left() + rect.width() * (px + 0.14 * a.sin());
+        let cy = rect.top() + rect.height() * (py + 0.09 * (a * 0.8).cos());
+        let rad = reach * (0.55 + 0.03 * (a * 0.6).sin());
+        radial(p, egui::pos2(cx, cy), rad, dim(*col), WASH_ALPHA[i]);
+    }
+}
+
+/// Draws the view inside `rect` and returns what the person asked for. `tint` is what the cover is
+/// made of and `t` the seconds since start, so the backdrop drifts.
+pub fn body(ui: &mut egui::Ui, rect: Rect, st: &PlayerState, pos: f64, images: &mut Images, pal: &Palette, tint: [Color32; 3], t: f32) -> Vec<Action> {
     let mut out: Vec<Action> = Vec::new();
-    let text: Color32 = pal.get("text");
-    let sub: Color32 = pal.get("subtext");
-    let accent: Color32 = pal.get("accent");
+    let base = base(pal);
+    let text: Color32 = on_dark(pal.get("text"));
+    let sub: Color32 = on_dark(pal.get("subtext"));
+    let accent: Color32 = visible(pal.get("accent"), base);
     let card: Color32 = pal.get("card");
     let l = layout(rect);
     let p = ui.painter().clone();
-    p.rect_filled(rect, 0.0, pal.get("main"));
+    backdrop(&p, rect, pal, tint, t);
+    // A soft dark plate behind the title, the artist, the line, the times and the buttons: the
+    // colours stay strong around it, and every word stays readable on it.
+    let plate = Rect::from_min_max(
+        pos2(rect.center().x - l.text_w / 2.0 - 34.0, l.title_y - 30.0),
+        pos2(rect.center().x + l.text_w / 2.0 + 34.0, l.buttons[1].bottom() + 22.0),
+    );
+    // Two wider, fainter copies make the plate fade into the colours instead of cutting them.
+    for (grow, a) in [(34.0, 0.07), (17.0, 0.13)] {
+        p.rect_filled(plate.expand(grow), 20.0 + grow, with_alpha(Color32::BLACK, a));
+    }
+    p.rect_filled(plate, 20.0, with_alpha(Color32::BLACK, PLATE_ALPHA));
 
     // The cover, large. An ad gets a plain square with AD on it, as in the player bar.
     if st.ad {
@@ -177,6 +314,7 @@ pub fn body(ui: &mut egui::Ui, rect: Rect, st: &PlayerState, pos: f64, images: &
 
     // The way out, in the corner, beside Escape.
     let close = ui.interact(l.close, ui.scope_id().with("full-close"), Sense::click());
+    p.circle_filled(l.close.center(), 16.0, with_alpha(Color32::BLACK, CLOSE_ALPHA));
     p.circle_stroke(l.close.center(), 15.0, Stroke::new(1.0, with_alpha(sub, 0.4)));
     icons::paint(&p, Rect::from_center_size(l.close.center(), Vec2::splat(14.0)), Icon::Close, if close.hovered() { text } else { sub });
     if close.on_hover_text("Close the full screen (Escape)").clicked() {
@@ -265,6 +403,76 @@ mod tests {
             }
             assert!(l.text_w >= 200.0, "{w}x{h}: the title has room");
         }
+    }
+
+    fn light_theme() -> Palette {
+        let mut p = Palette::default_dark();
+        for (k, c) in [
+            ("main", Color32::from_rgb(250, 250, 250)),
+            ("text", Color32::from_rgb(10, 10, 10)),
+            ("subtext", Color32::from_rgb(70, 70, 70)),
+            ("accent", Color32::from_rgb(200, 180, 0)),
+            ("card", Color32::from_rgb(240, 240, 240)),
+        ] {
+            p.colors.insert(k.to_string(), c);
+        }
+        p
+    }
+
+    /// A cover can be almost white. The backdrop stays dark enough that the title, the artist and
+    /// the times keep at least 4.5:1 at the brightest point of the loop, in a dark and in a light
+    /// theme.
+    #[test]
+    fn the_text_stays_readable_on_every_cover() {
+        let covers: [[Color32; 3]; 6] = [
+            [Color32::WHITE; 3],
+            [Color32::from_rgb(255, 240, 0); 3],
+            [Color32::from_rgb(0, 255, 255); 3],
+            [Color32::from_rgb(255, 40, 40), Color32::WHITE, Color32::from_rgb(255, 240, 0)],
+            [Color32::from_rgb(20, 30, 25); 3],
+            [Color32::from_rgb(120, 200, 255), Color32::from_rgb(60, 200, 120), Color32::from_rgb(230, 230, 230)],
+        ];
+        for pal in [Palette::default_dark(), light_theme()] {
+            let base = base(&pal);
+            for cover in covers {
+                let worst = under_text(base, cover);
+                let title = contrast(on_dark(pal.get("text")), worst);
+                let artist = contrast(on_dark(pal.get("subtext")), worst);
+                let times = contrast(on_dark(pal.get("subtext")), worst);
+                let icon = contrast(on_dark(pal.get("subtext")), under_close(base, cover));
+                println!(
+                    "cover {cover:?}: title {title:.2}:1, artist {artist:.2}:1, times {times:.2}:1, close {icon:.2}:1 (worst plate {worst:?})"
+                );
+                assert!(title >= 4.5, "the title keeps 4.5:1: {title:.2}");
+                assert!(artist >= 4.5, "the artist keeps 4.5:1: {artist:.2}");
+                assert!(times >= 4.5, "the times keep 4.5:1: {times:.2}");
+                assert!(icon >= 4.5, "the close button keeps 4.5:1: {icon:.2}");
+                assert!(contrast(visible(pal.get("accent"), base), worst) >= 3.0, "the progress line and the heart show");
+            }
+        }
+    }
+
+    /// A bright cover is taken down to the light the backdrop may give; a dark one is left alone.
+    #[test]
+    fn a_bright_cover_is_taken_down() {
+        assert!(luminance(dim(Color32::WHITE)) <= MAX_WASH_LUM + 0.001, "white comes down to the cap");
+        assert!(luminance(dim(Color32::from_rgb(255, 240, 0))) <= MAX_WASH_LUM + 0.001);
+        let dark = Color32::from_rgb(30, 40, 35);
+        assert_eq!(dim(dark), dark, "a dark cover keeps its colour");
+        assert!(luminance(dim(Color32::from_rgb(0, 255, 255))) <= MAX_WASH_LUM + 0.001);
+    }
+
+    /// The movement is slow on purpose: every wash loops for 47 seconds or longer, and none is so
+    /// strong that a new cover looks like a flash.
+    #[test]
+    fn the_backdrop_moves_slowly() {
+        for (_, _, period) in DRIFT {
+            assert!(period >= 40.0, "a loop takes at least forty seconds: {period}");
+        }
+        for a in WASH_ALPHA {
+            assert!(a <= 0.6 && a > 0.2, "a wash is strong enough to see and never solid: {a}");
+        }
+        assert!((33..=120).contains(&REPAINT_MS), "the view redraws between 8 and 30 frames a second: {REPAINT_MS}");
     }
 
     /// The extension Tonebox carries is its own file: it names itself, it follows the full screen

@@ -5104,14 +5104,23 @@ impl TonApp {
             return;
         }
         let pos = self.progress_ms();
+        // The colours the backdrop is made of come from the cover that plays, so a new song brings
+        // its own colours without a restart. Until the cover is decoded, the theme's own colours
+        // take its place.
+        let img = self.state.img.clone();
+        let tint = self.images.tint(&img).unwrap_or_else(|| [self.pal.get("accent"), self.pal.get("card"), self.pal.get("main")]);
+        let t = ctx.input(|i| i.time) as f32;
         let mut actions: Vec<fullscreen::Action> = Vec::new();
         egui::Area::new(egui::Id::new("tonebox-fullscreen"))
             .order(egui::Order::Foreground)
             .fixed_pos(rect.min)
             .show(ctx, |ui| {
                 ui.set_min_size(rect.size());
-                actions = fullscreen::body(ui, rect, &self.state, pos, &mut self.images, &self.pal);
+                actions = fullscreen::body(ui, rect, &self.state, pos, &mut self.images, &self.pal, tint, t);
             });
+        // The backdrop drifts, so the view keeps drawing while it is open. 25 frames a second is
+        // smooth for a slow wash and costs far less than the screen's own rate.
+        ctx.request_repaint_after(Duration::from_millis(fullscreen::REPAINT_MS));
         for a in actions {
             match a {
                 fullscreen::Action::Toggle => self.control("toggle", json!(null)),
@@ -5533,13 +5542,18 @@ impl eframe::App for TonApp {
         let title_fill = self.c("main");
         egui::Panel::top("titlebar").exact_size(TITLE_HEIGHT).frame(Frame::NONE.fill(title_fill)).show(ui, |ui| self.title_bar(ui));
         egui::Panel::top("nav").exact_size(NAV_HEIGHT).frame(Frame::NONE).show(ui, |ui| self.top_bar(ui));
-        egui::Panel::bottom("bar").exact_size(NOW_PLAYING_BAR_HEIGHT + gap).frame(Frame::NONE.inner_margin(Margin { left: half, right: half, top: 0, bottom: half })).show(ui, |ui| {
-            if !self.state.ad {
-                self.player_bar(ui);
-            } else {
-                self.player_bar(ui);
-            }
-        });
+        // Full App Display takes the player bar away: the view has its own controls, and the close
+        // button or Escape brings the bar back.
+        let full_open = fullscreen::view_open(self.fullscreen_open, fullscreen::extension_on(&self.setup));
+        if !full_open {
+            egui::Panel::bottom("bar").exact_size(NOW_PLAYING_BAR_HEIGHT + gap).frame(Frame::NONE.inner_margin(Margin { left: half, right: half, top: 0, bottom: half })).show(ui, |ui| {
+                if !self.state.ad {
+                    self.player_bar(ui);
+                } else {
+                    self.player_bar(ui);
+                }
+            });
+        }
         let side_frame = panel_frame.outer_margin(Margin { left: gap as i8, right: half, top: 0, bottom: half });
         if self.settings.show_left {
             egui::Panel::left("library").resizable(true).default_size(LEFT_DEFAULT).size_range(280.0..=640.0).frame(side_frame).show(ui, |ui| self.library_panel(ui));
@@ -5582,7 +5596,11 @@ impl eframe::App for TonApp {
         panel::draw(self, &ctx);
         // Full App Display: the screen-filling view of the song, above the panels and below the
         // player bar, so the button that opened it stays in reach.
-        let view = Rect::from_min_max(full.min, pos2(full.right(), full.bottom() - NOW_PLAYING_BAR_HEIGHT - gap));
+        let view = if full_open {
+            full
+        } else {
+            Rect::from_min_max(full.min, pos2(full.right(), full.bottom() - NOW_PLAYING_BAR_HEIGHT - gap))
+        };
         self.fullscreen_view(&ctx, view);
 
         // Drag ghost: the song being dragged follows the pointer, like Spotify's own.
