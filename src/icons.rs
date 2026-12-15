@@ -78,8 +78,19 @@ pub fn paint(p: &Painter, rect: Rect, icon: Icon, color: Color32) {
             p.add(Shape::convex_polygon(pts(r, &[(0.25, 0.14), (0.86, 0.5), (0.25, 0.86)]), color, Stroke::NONE));
         }
         Icon::Pause => {
-            p.rect_filled(Rect::from_min_max(r.lerp_inside(vec2(0.22, 0.14)), r.lerp_inside(vec2(0.42, 0.86))), 1.5, color);
-            p.rect_filled(Rect::from_min_max(r.lerp_inside(vec2(0.58, 0.14)), r.lerp_inside(vec2(0.78, 0.86))), 1.5, color);
+            // Two straight bars on the device pixel grid. The old rounded bars fell on fractional
+            // pixels and rendered 2 vs 3 px wide at a zoom of 0.9, so they looked uneven.
+            let ppp = p.pixels_per_point();
+            let bar_px = ((w * 0.20) * ppp).round().max(2.0);
+            let gap_px = ((w * 0.16) * ppp).round().max(2.0);
+            let gap_px = gap_px + gap_px % 2.0;
+            let h_px = ((r.height() * 0.72) * ppp).round().max(4.0);
+            let total_px = bar_px * 2.0 + gap_px;
+            let left_px = (r.center().x * ppp - total_px / 2.0).round();
+            let top_px = (r.center().y * ppp - h_px / 2.0).round();
+            let bar = |x0: f32, x1: f32| Rect::from_min_max(pos2(x0 / ppp, top_px / ppp), pos2(x1 / ppp, (top_px + h_px) / ppp));
+            p.rect_filled(bar(left_px, left_px + bar_px), 0.0, color);
+            p.rect_filled(bar(left_px + bar_px + gap_px, left_px + total_px), 0.0, color);
         }
         Icon::Next | Icon::Prev => {
             let flip = |x: f32| if icon == Icon::Prev { 1.0 - x } else { x };
