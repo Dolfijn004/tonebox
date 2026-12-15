@@ -477,6 +477,7 @@ mod tests {
 
     /// The extension Tonebox carries is its own file: it names itself, it follows the full screen
     /// state of Spotify's window, and it stops its timer when it goes away.
+    /// This test checks the bundled text only, not JavaScript syntax or runtime behaviour.
     #[test]
     fn the_bundled_file_cleans_up_after_itself() {
         let js = crate::extensions::bundled(FILE).expect("Tonebox carries this extension");

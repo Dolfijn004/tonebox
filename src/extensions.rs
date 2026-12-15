@@ -743,6 +743,7 @@ mod tests {
 
     /// Our adapter is small, reconnects with a growing wait, and clears its timer: it must not become
     /// a loop that burns CPU when nothing listens.
+    /// This test checks the bundled text only, not JavaScript syntax or runtime behaviour.
     #[test]
     fn the_bundled_adapter_waits_between_tries() {
         assert!(WEB_NOWPLAYING.len() < 16_000, "the adapter stays small");
@@ -751,6 +752,31 @@ mod tests {
         assert!(WEB_NOWPLAYING.contains("clearTimeout(retry)"));
         assert!(WEB_NOWPLAYING.contains("window.__toneboxWebNowPlaying"));
         assert!(!WEB_NOWPLAYING.contains("reconnectAttempts +="), "the stock adapter's runaway counter is gone");
+    }
+
+    /// Runs `node --check` on both bundled scripts when Node is installed; without Node it does nothing.
+    #[test]
+    fn bundled_scripts_parse_when_node_is_available() {
+        let Ok(version) = std::process::Command::new("node").arg("--version").output() else {
+            return;
+        };
+        if !version.status.success() {
+            return;
+        }
+        for (name, js) in [
+            (crate::fullscreen::FILE, bundled(crate::fullscreen::FILE).expect("full app display")),
+            ("webnowplaying.js", WEB_NOWPLAYING),
+        ] {
+            let path = std::env::temp_dir().join(format!("tonebox-js-check-{}-{name}", std::process::id()));
+            std::fs::write(&path, js).expect("write temporary script");
+            let out = std::process::Command::new("node").arg("--check").arg(&path).output().expect("run node --check");
+            let _ = std::fs::remove_file(&path);
+            assert!(
+                out.status.success(),
+                "{name} does not parse: {}",
+                String::from_utf8_lossy(&out.stderr)
+            );
+        }
     }
 
     /// A file that appears in an Extensions folder moves the stamp, so the page and the buttons
