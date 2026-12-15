@@ -23,3 +23,9 @@
 - **Trigger:** a player-bar button must sit on the scrubber midpoint, or a tiny filled icon looks uneven at a theme zoom (here 0.9 made the pause bars 2 px and 3 px wide).
 - **Next time:** anchor the single button's rect on the reference (`center.center().x`) and build the left and right button groups around it, not the whole controls row; keep a pure fit test at narrow widths. For icons made of thin rects, snap the bars to whole device pixels with `Painter::pixels_per_point()` and use zero corner radius.
 - **Check:** `cargo test --quiet` 146 passed after each commit (`8081991`, `1fa1010`); screenshots at 1792 px and 800 px show the play button over the scrubber midpoint. The fixed pause glyph was verified by geometry and the existing pixel inspection, not a live playing screenshot.
+
+## 2026-12-15 — Tonebox top bar and player bar button moves
+
+- **Trigger:** a request moves a button in the top bar (Logs/Extras) or removes one from the centred player bar row.
+- **Next time:** `top_bar` uses `Layout::right_to_left`, so source order is visual right-to-left: the Extras block goes before `panel::toggle_button` to sit on its right, and Logs goes after it to sit on its left. When removing a control from the player bar row, also update `controls_right_extent` / `bar_fit` so the centred fit stays correct.
+- **Check:** commits `1240615`, `3e58c18`, `06c88a0`, `6d26b9b`; `cargo test --quiet` 146 passed; the top bar order and icon geometry were verified by code and tests, not a live screenshot because the open app was left untouched.
