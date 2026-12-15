@@ -11,6 +11,7 @@
 use eframe::egui::Color32;
 
 use crate::spicetify::Palette;
+pub use crate::spicetify::parse_hex;
 
 pub mod colorful;
 pub mod dark;
@@ -159,21 +160,6 @@ pub const REQUIRED: &[&str] = &[
     "border-inactive",
     "shadow",
 ];
-
-/// `#rgb`, `#rrggbb` and `#rrggbbaa`, the forms Spicetify's color.ini uses.
-pub fn parse_hex(s: &str) -> Option<Color32> {
-    let s = s.trim().trim_start_matches('#');
-    let byte = |i: usize| u8::from_str_radix(s.get(i..i + 2)?, 16).ok();
-    match s.len() {
-        6 => Some(Color32::from_rgb(byte(0)?, byte(2)?, byte(4)?)),
-        8 => Some(Color32::from_rgba_unmultiplied(byte(0)?, byte(2)?, byte(4)?, byte(6)?)),
-        3 => {
-            let d = |i: usize| u8::from_str_radix(&s[i..i + 1].repeat(2), 16).ok();
-            Some(Color32::from_rgb(d(0)?, d(1)?, d(2)?))
-        }
-        _ => None,
-    }
-}
 
 #[cfg(test)]
 mod check;
