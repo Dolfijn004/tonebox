@@ -10,8 +10,8 @@ const VOLUME_W_MIN: f32 = 36.0;
 
 /// How much room the controls right of the play button need.
 fn controls_right_extent(lyrics: bool, spacing: f32, extras_gap: f32) -> f32 {
-    let extra = if lyrics { CONTROL_BTN + spacing } else { 0.0 };
-    CONTROL_BTN / 2.0 + spacing + CONTROL_BTN + spacing + CONTROL_BTN + extras_gap + extra + CONTROL_BTN
+    let base = CONTROL_BTN / 2.0 + spacing + CONTROL_BTN + spacing + CONTROL_BTN;
+    if lyrics { base + extras_gap + CONTROL_BTN } else { base }
 }
 
 #[derive(Clone, Copy, Debug)]
@@ -166,10 +166,10 @@ impl TonApp {
                 self.control("repeat", json!(null));
             }
 
-            // Lyrics and the lower device button sit right after the transport buttons, in the same
-            // row, so they are in view next to the play controls. The right side of the bar has the
-            // second device button beside Now playing view and Queue. The lyrics button only exists
-            // while Spotify can show lyrics: an extension is on, or the account is Premium.
+            // Lyrics sits right after the transport buttons, in the same row, so it is in view next
+            // to the play controls. The device button lives only on the right side of the bar, beside
+            // Now playing view and Queue. The lyrics button exists only while Spotify can show lyrics:
+            // an extension is on, or the account is Premium.
             ui.add_space((fit.extras_gap - fit.spacing).max(0.0));
             if lyrics_on {
                 let mic = icon_button(ui, Icon::Mic, 32.0, 0.58, if self.route == Route::Lyrics { self.c("accent") } else { sub }, text, true)
@@ -177,12 +177,6 @@ impl TonApp {
                 if mic.clicked() {
                     self.read_lyrics();
                 }
-            }
-            let dev_on = self.devices_open;
-            let dev = icon_button(ui, Icon::Device, 32.0, 0.58, if dev_on { self.c("accent") } else { sub }, text, true)
-                .on_hover_text("Connect to a device");
-            if dev.clicked() {
-                self.toggle_devices(dev.rect);
             }
         });
         let prog_y = center.top() + 54.0;
@@ -221,8 +215,8 @@ impl TonApp {
             }
         }
 
-        // Right: device, now playing view, queue, volume. The lyrics and the lower device button
-        // are in the middle row with the transport buttons.
+        // Right: device, now playing view, queue, volume. The lyrics button is in the middle row
+        // with the transport buttons.
         let right = Rect::from_min_max(pos2(rect.right() - 336.0, rect.top()), pos2(rect.right() - 8.0, rect.bottom()));
         ui.scope_builder(UiBuilder::new().max_rect(right).layout(egui::Layout::right_to_left(egui::Align::Center)), |ui| {
             ui.spacing_mut().item_spacing.x = 4.0;
@@ -302,8 +296,8 @@ impl TonApp {
                 }
                 self.save_settings();
             }
-            // Devices: the same list as the device button next to Lyrics, here in the right-hand
-            // group beside Now playing view and Queue, as on Spotify's own bar.
+            // Devices: the one device button, in the right-hand group beside Now playing view and
+            // Queue, as on Spotify's own bar.
             let dev_on = self.devices_open;
             let dev = icon_button(ui, Icon::Device, 32.0, 0.58, if dev_on { self.c("accent") } else { sub }, text, true)
                 .on_hover_text("Connect to a device");
