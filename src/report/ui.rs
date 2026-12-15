@@ -11,7 +11,7 @@ use eframe::egui::{
 use crate::report::{
     AuthStatus, BuiltIssue, DiagnosticsBundle, IssueCategory, RELAY_WORKER_TEMPLATE, ReportDraft,
     ReporterConfig, SectionStatus, Severity, SubmitMode, SubmitOutcome, build_issue,
-    collect_diagnostics, detect_gh_auth, history_from_outcome, load_config, open_logs_folder,
+    collect_diagnostics, detect_gh_auth, history_from_outcome, load_config, open_log, open_logs_folder,
     open_url, redact_text, resolve_mode, save_config, submit_issue,
 };
 use crate::logger;
@@ -547,35 +547,46 @@ impl ReportState {
                 .inner_margin(Margin::same(16))
                 .show(ui, |ui| {
                     ui.set_width(ui.available_width());
-                    ui.horizontal(|ui| {
-                        ui.label(RichText::new("Collected Diagnostics").font(bold(15.5)).color(text));
-                        ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
-                            let lbl = if this.scanning { "Scanning…" } else { "Refresh logs" };
-                            if ui
-                                .add_enabled(
-                                    !this.scanning,
-                                    egui::Button::new(RichText::new(lbl).font(regular(12.0)).color(text))
-                                        .fill(elevated)
-                                        .stroke(Stroke::new(1.0, border))
-                                        .corner_radius(CornerRadius::same(7)),
-                                )
-                                .clicked()
-                            {
-                                this.spawn_scan(ctx, port, conn_summary);
-                            }
-                            if ui
-                                .add(
-                                    egui::Button::new(RichText::new("Open logs folder").font(regular(12.0)).color(text))
-                                        .fill(elevated)
-                                        .stroke(Stroke::new(1.0, border))
-                                        .corner_radius(CornerRadius::same(7)),
-                                )
-                                .on_hover_text(format!("Opens {}", logger::log_dir().display()))
-                                .clicked()
-                            {
-                                let _ = open_logs_folder();
-                            }
-                        });
+                    ui.label(RichText::new("Collected Diagnostics").font(bold(15.5)).color(text));
+                    ui.add_space(6.0);
+                    ui.horizontal_wrapped(|ui| {
+                        if ui
+                            .add(
+                                egui::Button::new(RichText::new("Open log file").font(regular(12.0)).color(text))
+                                    .fill(elevated)
+                                    .stroke(Stroke::new(1.0, border))
+                                    .corner_radius(CornerRadius::same(7)),
+                            )
+                            .on_hover_text(format!("Opens {}", logger::log_path().display()))
+                            .clicked()
+                        {
+                            let _ = open_log();
+                        }
+                        if ui
+                            .add(
+                                egui::Button::new(RichText::new("Open logs folder").font(regular(12.0)).color(text))
+                                    .fill(elevated)
+                                    .stroke(Stroke::new(1.0, border))
+                                    .corner_radius(CornerRadius::same(7)),
+                            )
+                            .on_hover_text(format!("Opens {}", logger::log_dir().display()))
+                            .clicked()
+                        {
+                            let _ = open_logs_folder();
+                        }
+                        let lbl = if this.scanning { "Scanning…" } else { "Refresh logs" };
+                        if ui
+                            .add_enabled(
+                                !this.scanning,
+                                egui::Button::new(RichText::new(lbl).font(regular(12.0)).color(text))
+                                    .fill(elevated)
+                                    .stroke(Stroke::new(1.0, border))
+                                    .corner_radius(CornerRadius::same(7)),
+                            )
+                            .clicked()
+                        {
+                            this.spawn_scan(ctx, port, conn_summary);
+                        }
                     });
                     ui.add_space(4.0);
                     ui.label(

@@ -414,7 +414,7 @@ pub struct TonApp {
     update_dialog_open: bool,
     update_download: Option<Arc<Mutex<updater::DownloadProgress>>>,
     update_setup_launched: bool,
-    /// The built-in log reporter: the one Logs button in the window (see report/ui.rs).
+    /// The built-in log reporter: the bug icon in the top bar opens it (see report/ui.rs).
     report: crate::report::ReportState,
     /// What Spotify last said about the lyrics of the song that plays, if anything was asked.
     lyrics: Option<Result<crate::lyrics::Lyrics, String>>,
@@ -1850,29 +1850,10 @@ impl TonApp {
             if bug_resp.clicked() {
                 self.go(Route::Report);
             }
-            // Extras sits next to Make it yours: both open the extra tools and settings. Everything
-            // that runs on a clock, and the two extra windows, stay in the same menu; a running timer
-            // shows its countdown here.
-            let stamp = Instant::now();
-            let tail = match (self.timers.sleep_left(stamp), self.timers.remind_left(stamp)) {
-                (Some(d), _) | (None, Some(d)) => format!(" · {}", crate::timers::clock(d)),
-                _ => String::new(),
-            };
-            ui.menu_button(egui::RichText::new(format!("Extras{tail}")).font(bold(13.0)).color(if self.timers.busy() { self.c("accent") } else { sub }), |ui| {
-                self.extras_menu(ui);
-            });
-            // One way in to the settings: "Make it yours". Its rows open the Spicetify themes, the
-            // Extensions page and Spotify's own window, so no button of its own is needed here.
+            // One way in to the settings and extra tools: "Make it yours". Its rows open the
+            // Spicetify themes, the Extensions page, Spotify's own window and Extras, so no text
+            // buttons of their own are needed here.
             panel::toggle_button(self, ui);
-            // The Logs button opens the runtime log file directly. It sits on its own near the
-            // connection status, apart from the bug icon that opens the reporter.
-            let log_btn = ui.add(egui::Button::new(egui::RichText::new("Logs").font(bold(13.0)).color(sub)).fill(self.c("main-elevated")).corner_radius(14).min_size(vec2(30.0, 26.0)));
-            if log_btn.on_hover_text(format!("Open the log file: {}", crate::logger::log_path().display())).clicked() {
-                match crate::report::open_log() {
-                    Ok(()) => self.notify("Opening the log file"),
-                    Err(e) => self.notify(e),
-                }
-            }
             if let Some(rel) = self.update_available.clone() {
                 let lbl = format!("Update v{}", rel.version);
                 let btn = egui::Button::new(egui::RichText::new(lbl).font(bold(12.0)).color(on(self.c("accent"))))
@@ -2649,99 +2630,6 @@ impl Drop for TonApp {
 // its own logic beside this file; the window only presses the player's own buttons, so Spotify keeps
 // doing the playing.
 impl TonApp {
-    /// The menu behind Extras in the top bar.
-    fn extras_menu(&mut self, ui: &mut egui::Ui) {
-        let now = Instant::now();
-        let sub = self.c("subtext");
-        if let Some(left) = self.timers.sleep_left(now) {
-            ui.label(egui::RichText::new(format!("Sleep in {}", crate::timers::clock(left))).font(regular(12.0)).color(sub));
-        }
-        if let Some(left) = self.timers.remind_left(now) {
-            ui.label(egui::RichText::new(format!("Reminder in {}", crate::timers::clock(left))).font(regular(12.0)).color(sub));
-        }
-        ui.menu_button("Sleep timer", |ui| {
-            for (mins, label) in [(15u64, "15 minutes"), (30, "30 minutes"), (45, "45 minutes"), (60, "1 hour")] {
-                if ui.button(label).clicked() {
-                    self.timers.sleep_in(now, Duration::from_secs(mins * 60), label);
-                    crate::logger::info(&format!("sleep timer: {label}"));
-                    self.notify(format!("Pausing in {label}"));
-                    ui.close();
-                }
-            }
-            if ui.button("End of this song").clicked() {
-                let (pos, dur) = (self.progress_ms(), self.state.dur);
-                self.timers.sleep_at_song_end(now, pos, dur);
-                crate::logger::info("sleep timer: the end of this song");
-                self.notify("Pausing when this song ends");
-                ui.close();
-            }
-            if ui.button("Off").clicked() {
-                let had = self.timers.cancel_sleep();
-                crate::logger::info("sleep timer: off");
-                self.notify(if had { "Sleep timer off" } else { "No sleep timer was set" });
-                ui.close();
-            }
-        });
-        let (uri, name) = (self.state.uri.clone(), self.state.name.clone());
-        ui.menu_button("Remind me of this song", |ui| {
-            if uri.is_empty() || self.state.ad {
-                ui.label("Play a song first");
-                return;
-            }
-            ui.label(egui::RichText::new(&name).font(regular(12.0)).color(sub));
-            for (mins, label) in [(5u64, "in 5 minutes"), (15, "in 15 minutes"), (30, "in 30 minutes"), (60, "in 1 hour")] {
-                if ui.button(label).clicked() {
-                    self.timers.remind_in(now, Duration::from_secs(mins * 60), &uri, &name);
-                    crate::logger::info(&format!("reminder: {name} {label}"));
-                    self.notify(format!("Will play {name} {label}"));
-                    ui.close();
-                }
-            }
-            if ui.button("Cancel the reminder").clicked() {
-                let had = self.timers.cancel_remind();
-                crate::logger::info("reminder: cancelled");
-                self.notify(if had { "Reminder cancelled" } else { "No reminder was set" });
-                ui.close();
-            }
-        });
-        ui.menu_button(format!("Loop · {}", self.ab.label()), |ui| {
-            let here = self.progress_ms();
-            if ui.button(format!("Mark A at {}", fmt_ms(here))).clicked() {
-                self.loop_song = self.state.uri.clone();
-                let msg = self.ab.set_a(here);
-                crate::logger::info(&format!("loop: {msg}"));
-                self.notify(msg);
-                ui.close();
-            }
-            if ui.button(format!("Mark B at {}", fmt_ms(here))).clicked() {
-                match self.ab.set_b(here) {
-                    Ok(msg) => {
-                        crate::logger::info(&format!("loop: {msg}"));
-                        self.notify(msg);
-                    }
-                    Err(e) => self.notify(e),
-                }
-                ui.close();
-            }
-            if ui.button("Clear the loop").clicked() {
-                let had = self.ab.clear();
-                crate::logger::info("loop: cleared");
-                self.notify(if had { "Loop cleared" } else { "No loop was set" });
-                ui.close();
-            }
-        });
-        ui.separator();
-        if ui.button(if self.mini.open { "Close the mini player" } else { "Mini player" }).clicked() {
-            let on = !self.mini.open;
-            self.set_mini_player(on);
-            ui.close();
-        }
-        if ui.button("Your listening").clicked() {
-            self.go(Route::Stats);
-            ui.close();
-        }
-    }
-
     /// Opens or closes the mini window, and keeps that choice for the next start.
     fn set_mini_player(&mut self, on: bool) {
         if self.mini.open == on {
