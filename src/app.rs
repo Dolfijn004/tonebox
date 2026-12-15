@@ -1819,7 +1819,7 @@ impl TonApp {
 
         // Right side: Spicetify page, Spotify window, account.
         let extra_w = if self.update_available.is_some() { 116.0 } else { 0.0 };
-        let right = Rect::from_min_max(pos2(rect.right() - (if self.script_buttons.is_empty() { 260.0 } else { 330.0 }) - extra_w, rect.top()), pos2(rect.right() - 12.0, rect.bottom()));
+        let right = Rect::from_min_max(pos2(rect.right() - (if self.script_buttons.is_empty() { 320.0 } else { 390.0 }) - extra_w, rect.top()), pos2(rect.right() - 12.0, rect.bottom()));
         ui.scope_builder(UiBuilder::new().max_rect(right).layout(egui::Layout::right_to_left(egui::Align::Center)), |ui| {
             ui.spacing_mut().item_spacing.x = 6.0;
             let initial = self.info.as_ref().and_then(|i| i.user.chars().next()).unwrap_or('?').to_uppercase().to_string();
@@ -1854,7 +1854,16 @@ impl TonApp {
             ui.menu_button(egui::RichText::new(format!("Extras{tail}")).font(bold(13.0)).color(if self.timers.busy() { self.c("accent") } else { sub }), |ui| {
                 self.extras_menu(ui);
             });
-            // The one way in to the logs: the bug icon from Craft Anything's reporter.
+            // The Logs button opens the runtime log file directly; the bug icon beside it opens the
+            // reporter for sending logs as a GitHub Issue.
+            let log_btn = ui.add(egui::Button::new(egui::RichText::new("Logs").font(bold(13.0)).color(sub)).fill(self.c("main-elevated")).corner_radius(14).min_size(vec2(30.0, 26.0)));
+            if log_btn.on_hover_text(format!("Open the log file: {}", crate::logger::log_path().display())).clicked() {
+                match crate::report::open_log() {
+                    Ok(()) => self.notify("Opening the log file"),
+                    Err(e) => self.notify(e),
+                }
+            }
+            // The one way in to the reporter: the bug icon from Craft Anything's reporter.
             let bug_resp = icon_button(ui, Icon::Bug, 32.0, 0.58, if self.route == Route::Report { self.c("accent") } else { sub }, text, true)
                 .on_hover_text("Send logs as a GitHub Issue");
             if bug_resp.clicked() {

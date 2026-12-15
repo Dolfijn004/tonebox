@@ -287,6 +287,42 @@ pub fn open_url(url: &str) -> Result<(), String> {
     }
 }
 
+/// Opens Tonebox's runtime log in the OS editor. A missing or empty log gets a first line, so the
+/// editor never opens a blank file.
+pub fn open_log() -> Result<(), String> {
+    let path = logger::log_path();
+    if let Some(dir) = path.parent() {
+        fs::create_dir_all(dir).map_err(|e| format!("{}: {e}", dir.display()))?;
+    }
+    let empty = fs::metadata(&path).map(|m| m.len() == 0).unwrap_or(true);
+    if empty {
+        fs::write(
+            &path,
+            format!("=== Tonebox {} log ===\nNothing has been written yet.\n", env!("CARGO_PKG_VERSION")),
+        )
+        .map_err(|e| format!("{}: {e}", path.display()))?;
+    }
+    #[cfg(target_os = "windows")]
+    {
+        silent_command("cmd")
+            .args(["/C", "start", ""])
+            .arg(&path)
+            .spawn()
+            .map_err(|e| format!("Could not open the log: {e}"))?;
+        Ok(())
+    }
+    #[cfg(target_os = "macos")]
+    {
+        Command::new("open").arg(&path).spawn().map_err(|e| format!("Could not open the log: {e}"))?;
+        Ok(())
+    }
+    #[cfg(all(unix, not(target_os = "macos")))]
+    {
+        Command::new("xdg-open").arg(&path).spawn().map_err(|e| format!("Could not open the log: {e}"))?;
+        Ok(())
+    }
+}
+
 /// Opens Tonebox's log & config folder (`%APPDATA%\tonebox` or `~/.config/tonebox`) in the OS file manager.
 pub fn open_logs_folder() -> Result<(), String> {
     let dir = logger::log_dir();
