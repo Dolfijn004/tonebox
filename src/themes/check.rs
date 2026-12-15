@@ -90,3 +90,15 @@ fn text_stays_readable_on_every_theme() {
         assert!(sub < text, "{}: subtext ({sub:.2}:1) is not dimmer than text ({text:.2}:1)", t.name);
     }
 }
+
+#[test]
+fn every_theme_has_its_own_shape() {
+    for t in all() {
+        let sh = shape(t.name);
+        assert!(
+            sh.zoom != 1.0 || sh.radius != 8 || sh.gap != 8.0 || sh.row != 56.0,
+            "{} has no shape entry",
+            t.name
+        );
+    }
+}
