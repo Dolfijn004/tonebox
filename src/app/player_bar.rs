@@ -113,10 +113,10 @@ impl TonApp {
                 self.control("repeat", json!(null));
             }
 
-            // Lyrics and devices sit right after the transport buttons, in the same row, so they are
-            // in view next to the play controls instead of at the far right of the bar. The lyrics
-            // button only exists while Spotify can show lyrics: an extension is on, or the account
-            // is Premium.
+            // Lyrics and the lower device button sit right after the transport buttons, in the same
+            // row, so they are in view next to the play controls. The right side of the bar has the
+            // second device button beside Now playing view and Queue. The lyrics button only exists
+            // while Spotify can show lyrics: an extension is on, or the account is Premium.
             ui.add_space(6.0);
             if crate::lyrics::visible(crate::lyrics::extension_on(&self.setup), self.info.as_ref().is_some_and(|i| crate::lyrics::premium(&i.product))) {
                 let mic = icon_button(ui, Icon::Mic, 32.0, 0.58, if self.route == Route::Lyrics { self.c("accent") } else { sub }, text, true)
@@ -129,15 +129,8 @@ impl TonApp {
             let dev = icon_button(ui, Icon::Device, 32.0, 0.58, if dev_on { self.c("accent") } else { sub }, text, true)
                 .on_hover_text("Connect to a device");
             if dev.clicked() {
-                self.devices_open = !self.devices_open;
-                if self.devices_open {
-                    self.devices = None;
-                    self.devices_msg = None;
-                    self.devices_at = Instant::now() - Duration::from_secs(10);
-                    self.bridge.send(Cmd::Devices);
-                }
+                self.toggle_devices(dev.rect);
             }
-            self.devices_btn = Some(dev.rect);
         });
         let prog_y = center.top() + 54.0;
         let pos = self.progress_ms();
@@ -175,8 +168,8 @@ impl TonApp {
             }
         }
 
-        // Right: now playing view, queue, volume. The lyrics and device buttons are in the middle
-        // row with the transport buttons, so nothing that a person needs every day sits out here.
+        // Right: device, now playing view, queue, volume. The lyrics and the lower device button
+        // are in the middle row with the transport buttons.
         let right = Rect::from_min_max(pos2(rect.right() - 336.0, rect.top()), pos2(rect.right() - 8.0, rect.bottom()));
         ui.scope_builder(UiBuilder::new().max_rect(right).layout(egui::Layout::right_to_left(egui::Align::Center)), |ui| {
             ui.spacing_mut().item_spacing.x = 4.0;
@@ -256,7 +249,30 @@ impl TonApp {
                 }
                 self.save_settings();
             }
+            // Devices: the same list as the device button next to Lyrics, here in the right-hand
+            // group beside Now playing view and Queue, as on Spotify's own bar.
+            let dev_on = self.devices_open;
+            let dev = icon_button(ui, Icon::Device, 32.0, 0.58, if dev_on { self.c("accent") } else { sub }, text, true)
+                .on_hover_text("Connect to a device");
+            if dev.clicked() {
+                self.toggle_devices(dev.rect);
+            }
         });
+    }
+
+    /// Opens or closes Spotify's device list from the button that was pressed, and puts the panel
+    /// above that button.
+    fn toggle_devices(&mut self, btn: Rect) {
+        self.devices_open = !self.devices_open;
+        if self.devices_open {
+            self.devices_btn = Some(btn);
+            self.devices = None;
+            self.devices_msg = None;
+            self.devices_at = Instant::now() - Duration::from_secs(10);
+            self.bridge.send(Cmd::Devices);
+        } else {
+            self.devices_btn = None;
+        }
     }
 
     /// The screen-filling view of the song that plays (see fullscreen.rs). It closes on Escape, on
@@ -303,7 +319,7 @@ impl TonApp {
         }
     }
 
-    /// Spotify's "Connect to a device" list, above the device button in the player bar.
+    /// Spotify's "Connect to a device" list, above the device button that opened it.
     pub(super) fn device_panel(&mut self, ctx: &egui::Context) {
         if !self.devices_open {
             return;
