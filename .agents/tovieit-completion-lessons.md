@@ -11,3 +11,9 @@
   of half-finished work under a version number someone else is using.
 - **Check:** the release waited, then shipped as 0.1.24 with both changes in one commit
   (`86850f9`), `cargo test` 123 passed, and the installed exe reported 0.1.24.
+
+## 2026-12-15 — Tonebox buttons: check main and the old layout first
+
+- **Trigger:** a request says a button must come back or be visible (the Logs button, device and song buttons), while `main` already has a similar button (the bug icon opens the reporter; a device button sits next to Lyrics).
+- **Next time:** check the button's history with `git log -S` and read the old bar before editing, then ask one concrete question with the current spots. That changed the plan here: keep the bug icon and add a text **Logs** button beside it, and add a second device button on the right of the player bar while keeping the one next to Lyrics.
+- **Check:** `git show c67e2d1^:src/app.rs` gave the old right-hand order; `cargo test --quiet` 145 passed after each commit (`62ac60a`, `8b2dbcc`, `bd02daf`). The new buttons were not checked live in the app.
