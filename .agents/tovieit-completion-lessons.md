@@ -29,3 +29,10 @@
 - **Trigger:** a request moves a button in the top bar (Logs/Extras) or removes one from the centred player bar row.
 - **Next time:** `top_bar` uses `Layout::right_to_left`, so source order is visual right-to-left: the Extras block goes before `panel::toggle_button` to sit on its right, and Logs goes after it to sit on its left. When removing a control from the player bar row, also update `controls_right_extent` / `bar_fit` so the centred fit stays correct.
 - **Check:** commits `1240615`, `3e58c18`, `06c88a0`, `6d26b9b`; `cargo test --quiet` 146 passed; the top bar order and icon geometry were verified by code and tests, not a live screenshot because the open app was left untouched.
+
+## 2026-12-15 — Tonebox: release build faalt op de draaiende eigen exe
+
+- **Trigger:** `cargo build --release` stopt met `error: failed to remove file ...\target\release\tonebox.exe` (`os error 5`, toegang geweigerd) terwijl de bron wel compileert.
+- **Wat er mis ging:** de oude Tonebox (pid 28888) draaide vanuit `target\release` en hield `tonebox.exe` vast; de build was niet kapot. De eerste build liep daardoor pas aan het einde van het linken vast. Een tweede build werd door de command-timeout tijdens het linken afgebroken.
+- **Volgende keer:** sluit vóór `cargo build --release` eerst de draaiende Tonebox uit `target\release` (eerst `CloseMainWindow`, anders `Stop-Process`), en start de nieuwe exe pas na de build. Draai lange release builds als achtergrondtaak en poll het logbestand, niet met een vaste wachttijd.
+- **Bewijs:** na sluiten van pid 28888 gaf `cargo build --release` exit 0 (3m27s), nieuwe `target/release/tonebox.exe` om 22:14; gestart als pid 2900, venster `Tonebox`, `Responding: True`; `cargo test` 146/146 groen.
