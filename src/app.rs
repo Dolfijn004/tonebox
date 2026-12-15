@@ -256,53 +256,41 @@ pub struct Screenshot {
     pub done: Arc<AtomicBool>,
 }
 
-/// How one lyrics list moves: where it is scrolled to, where it is gliding to, and where the line
-/// that plays sits in it. The page and the window each have their own.
-struct LyricsScroll {
-    /// The line that was lit last frame, so the list follows once per line and not every frame.
-    line: Option<usize>,
-    scroll: f32,
-    target: f32,
-    /// The lit line moved: the next frame works out where to glide to.
-    follow: bool,
-    /// Where the middle of the lit line was on screen, from the frame that drew it.
-    line_center: Option<f32>,
-    /// Where the middle of the list's window was on screen, from the frame that drew it.
-    view_center: f32,
-    /// The glide runs until this moment, so a person who scrolls by hand is left alone after it.
-    glide_until: Instant,
-    /// When the glide last moved, so the step does not depend on the frame rate.
-    anim_at: Instant,
+/// Measures the time the lyrics page spends per frame while `TONEBOX_FRAME_LOG` names a file.
+/// Nothing is written while the variable is unset.
+struct FrameProbe {
+    path: PathBuf,
+    last_start: Option<Instant>,
+    intervals: Vec<f32>,
+    works: Vec<f32>,
 }
 
-impl LyricsScroll {
-    fn new() -> Self {
-        Self {
-            line: None,
-            scroll: 0.0,
-            target: 0.0,
-            follow: true,
-            line_center: None,
-            view_center: 0.0,
-            glide_until: Instant::now(),
-            anim_at: Instant::now(),
-        }
+impl FrameProbe {
+    fn from_env() -> Option<Self> {
+        let path = std::env::var_os("TONEBOX_FRAME_LOG")?;
+        Some(FrameProbe { path: PathBuf::from(path), last_start: None, intervals: Vec::new(), works: Vec::new() })
     }
-}
 
-/// A lyrics line split into runs of spaces and runs of other characters. The n-th run that is
-/// not spaces is word n, which is how a word moment finds its place in the line. The text stays
-/// exactly as it is, so the line does not shift when one word is drawn on its own.
-fn line_runs(s: &str) -> Vec<(String, bool)> {
-    let mut out: Vec<(String, bool)> = Vec::new();
-    for ch in s.chars() {
-        let space = ch.is_whitespace();
-        match out.last_mut() {
-            Some((text, was_space)) if *was_space == space => text.push(ch),
-            _ => out.push((ch.to_string(), space)),
-        }
+    fn finish(&self) {
+        let stats = |mut v: Vec<f32>| -> (usize, f32, f32, f32) {
+            if v.is_empty() {
+                return (0, 0.0, 0.0, 0.0);
+            }
+            v.sort_by(|a, b| a.partial_cmp(b).unwrap_or(std::cmp::Ordering::Equal));
+            let n = v.len();
+            let avg = v.iter().sum::<f32>() / n as f32;
+            let p95 = v[((n - 1) as f32 * 0.95).round() as usize];
+            (n, avg, p95, v[n - 1])
+        };
+        let (n, wavg, wp95, wmax) = stats(self.works.clone());
+        let (_, iavg, ip95, imax) = stats(self.intervals.clone());
+        let over = self.intervals.iter().filter(|x| **x > 20.0).count();
+        let over_work = self.works.iter().filter(|x| **x > 20.0).count();
+        let text = format!(
+            "frames {n}\nwork_ms avg {wavg:.2} p95 {wp95:.2} max {wmax:.2} over_20ms {over_work}\ninterval_ms avg {iavg:.2} p95 {ip95:.2} max {imax:.2} over_20ms {over}\nintervals_over_20ms {over}\n"
+        );
+        let _ = std::fs::write(&self.path, text);
     }
-    out
 }
 
 pub struct TonApp {
@@ -368,6 +356,8 @@ pub struct TonApp {
     cli_busy: Arc<AtomicBool>,
     confirm_apply: Option<String>,
     pub screenshot: Option<Screenshot>,
+    /// --screenshot with TONEBOX_SHOT_POPOUT=WxH photographs the small lyrics window instead.
+    shot_popout: bool,
     frame: u64,
     started: Instant,
     launched_spotify: bool,
@@ -423,8 +413,12 @@ pub struct TonApp {
     /// The song that answer belongs to, so a new song asks again.
     lyrics_for: String,
     /// The glide of the page in the main window, and of the one in its own window.
-    lyrics_main: LyricsScroll,
-    lyrics_pop: LyricsScroll,
+    lyrics_main: crate::lyrics_view::Scroll,
+    lyrics_pop: crate::lyrics_view::Scroll,
+    /// Bumped when the lyrics text or the theme's fonts change, so the line layout is rebuilt.
+    lyrics_epoch: u64,
+    /// Optional per-frame timing of the lyrics page (TONEBOX_FRAME_LOG).
+    frame_probe: Option<FrameProbe>,
     /// The system asks for less motion: no gliding and no breathing glow.
     less_motion: bool,
     less_motion_at: Instant,
@@ -588,6 +582,7 @@ impl TonApp {
             cli_busy: Arc::new(AtomicBool::new(false)),
             confirm_apply: None,
             screenshot: screenshot.map(|path| Screenshot { path, requested: false, done: Arc::new(AtomicBool::new(false)) }),
+            shot_popout: false,
             frame: 0,
             started: Instant::now(),
             launched_spotify: false,
@@ -626,8 +621,10 @@ impl TonApp {
             report: crate::report_ui::ReportState::new(),
             lyrics: None,
             lyrics_for: String::new(),
-            lyrics_main: LyricsScroll::new(),
-            lyrics_pop: LyricsScroll::new(),
+            lyrics_main: crate::lyrics_view::Scroll::new(),
+            lyrics_pop: crate::lyrics_view::Scroll::new(),
+            lyrics_epoch: 0,
+            frame_probe: FrameProbe::from_env(),
             less_motion: system_wants_less_motion(),
             less_motion_at: Instant::now(),
             lyrics_saved_at: Instant::now(),
@@ -674,6 +671,17 @@ impl TonApp {
         // close. A --screenshot run opens one window only.
         app.lyrics_popout = app.settings.lyrics_window && app.screenshot.is_none();
         app.lyrics_win = app.settings.lyrics_window_rect;
+        if app.screenshot.is_some() {
+            if let Ok(v) = std::env::var("TONEBOX_SHOT_POPOUT") {
+                let mut parts = v.split(['x', 'X']);
+                let w = parts.next().and_then(|s| s.parse::<f32>().ok());
+                let h = parts.next().and_then(|s| s.parse::<f32>().ok());
+                if w.is_some() && h.is_some() {
+                    // The small window's body is drawn in the main viewport for this picture.
+                    app.shot_popout = true;
+                }
+            }
+        }
         if booted {
             app.engine_owned = true;
             app.launched_spotify = true;
@@ -927,6 +935,7 @@ impl TonApp {
         }
         fonts.families.insert(egui::FontFamily::Name("bold".into()), bold_list);
         ctx.set_fonts(fonts);
+        self.lyrics_epoch = self.lyrics_epoch.wrapping_add(1);
 
         let p = &self.pal;
         let mut v = egui::Visuals::dark();
@@ -1466,6 +1475,7 @@ impl TonApp {
                         Err(e) => crate::logger::error(&format!("lyrics failed: {e}")),
                     }
                     self.lyrics = Some(r);
+                    self.lyrics_epoch = self.lyrics_epoch.wrapping_add(1);
                     self.keep_word_times();
                     self.ask_word_times();
                 }
@@ -2374,328 +2384,143 @@ impl TonApp {
     }
 
     fn lyrics_page(&mut self, ui: &mut Ui) {
-        self.lyrics_backdrop(ui);
-        self.lyrics_view(ui, false);
-    }
-
-    /// A strongly blurred, dark copy of the cover behind the words, so every song has its own
-    /// mood. Without a cover the page keeps its own dark colour.
-    fn lyrics_backdrop(&mut self, ui: &Ui) {
-        let rect = ui.max_rect();
-        let base = self.c("main");
-        let p = ui.painter();
-        p.rect_filled(rect, 0.0, base);
-        if self.state.ad || self.state.img.is_empty() {
-            return;
-        }
-        let url = self.state.img.clone();
-        let Some(tex) = self.images.blurred(&url) else { return };
-        // The copy is 24 px wide, so stretching it over the page is a soft wash, not a picture.
-        let uv = Rect::from_min_max(pos2(0.0, 0.0), pos2(1.0, 1.0));
-        let tint = Color32::from_rgba_unmultiplied(255, 255, 255, 150);
-        p.add(egui::Shape::Rect(egui::epaint::RectShape::filled(rect, egui::CornerRadius::ZERO, tint).with_texture(tex, uv)));
-        // Darken it towards the bottom, so the words always sit on something quiet.
-        let mut mesh = egui::Mesh::default();
-        mesh.colored_vertex(rect.left_top(), with_alpha(base, 0.30));
-        mesh.colored_vertex(rect.right_top(), with_alpha(base, 0.30));
-        mesh.colored_vertex(rect.right_bottom(), with_alpha(base, 0.90));
-        mesh.colored_vertex(rect.left_bottom(), with_alpha(base, 0.90));
-        mesh.add_triangle(0, 1, 2);
-        mesh.add_triangle(0, 2, 3);
-        p.add(egui::Shape::mesh(mesh));
-    }
-
-    /// A thin bar of the song, so the page says where it is without a clock.
-    fn lyrics_progress(&self, ui: &mut Ui, width: f32, accent: Color32, sub: Color32) {
-        let (rect, _) = ui.allocate_exact_size(vec2(width, 8.0), Sense::hover());
-        let bar = Rect::from_center_size(rect.center(), vec2(width, 3.0));
-        let p = ui.painter();
-        p.rect_filled(bar, 1.5, with_alpha(sub, 0.18));
-        let f = (self.progress_ms() / self.state.dur.max(1.0)).clamp(0.0, 1.0) as f32;
-        if f > 0.0 {
-            let head = pos2(bar.left() + bar.width() * f, bar.center().y);
-            p.rect_filled(Rect::from_min_max(bar.min, pos2(head.x, bar.bottom())), 1.5, accent);
-            p.circle_filled(head, 2.5, accent);
-        }
-    }
-
-    /// The words, with the song and its progress above them. `compact` is the small window: no big
-    /// heading, a little less air, and the same look.
-    fn lyrics_view(&mut self, ui: &mut Ui, compact: bool) {
         self.ensure_lyrics();
-        // The state that names the track can arrive a frame after its lyrics; this asks once.
         self.ask_word_times();
-        let (text, sub, accent) = (self.c("text"), self.c("subtext"), self.c("accent"));
-        // The answer as it was when this frame started, so the page can change it (a jump, the
-        // window) while it draws.
-        let answer = self.lyrics.clone();
-        let width = ui.available_width();
-        let pad = (width * 0.07).clamp(14.0, 120.0);
-        // The words grow with the window but stay calm: 15 px in a narrow window, 30 px in a wide.
-        let base = (width / 30.0).clamp(14.0, 30.0);
-        ui.add_space(if compact { 6.0 } else { 26.0 });
-        ui.horizontal(|ui| {
-            ui.add_space(pad);
-            ui.vertical(|ui| {
-                if !compact {
-                    ui.label(egui::RichText::new("LYRICS").font(bold(12.0)).color(with_alpha(sub, 0.7)));
-                    ui.add_space(8.0);
-                }
-                let (title, who) = match &answer {
-                    Some(Ok(l)) if l.has_lines() => (l.name.clone(), l.artist.clone()),
-                    _ => (self.state.name.clone(), self.state.artists.first().map(|a| a.name.clone()).unwrap_or_default()),
-                };
-                if !title.trim().is_empty() {
-                    ui.label(egui::RichText::new(title).font(bold(if compact { 17.0 } else { 21.0 })).color(text));
-                }
-                if !who.trim().is_empty() {
-                    ui.label(egui::RichText::new(who).font(regular(13.0)).color(with_alpha(sub, 0.85)));
-                }
-                // Quietly, where the word moments came from, when Spotify did not send them.
-                if let Some(Ok(l)) = &answer {
-                    if !l.words_from.is_empty() {
-                        ui.label(
-                            egui::RichText::new(format!("Word times: {}", l.words_from)).font(regular(11.0)).color(with_alpha(sub, 0.5)),
-                        );
-                    }
-                }
-                ui.add_space(12.0);
-                let bar_w = (ui.available_width() - pad).max(120.0);
-                self.lyrics_progress(ui, bar_w, accent, sub);
-            });
-            if !compact {
-                ui.with_layout(egui::Layout::right_to_left(egui::Align::Min), |ui| {
-                    ui.add_space(pad);
-                    // The same page in its own window, so it can go to a second screen.
-                    let label = if self.lyrics_popout { "Window is open" } else { "Open in a window" };
-                    if pill(ui, label, with_alpha(text, 0.10), text, Some(with_alpha(sub, 0.5))).clicked() && !self.lyrics_popout {
-                        self.set_lyrics_window(true);
-                    }
-                });
-            }
-        });
-        ui.add_space(if compact { 8.0 } else { 16.0 });
-        // Each list keeps its own glide, so the page and the window do not pull at each other.
-        let mut st = if compact {
-            std::mem::replace(&mut self.lyrics_pop, LyricsScroll::new())
+        let style = self.lyrics_style(ui);
+        self.lyrics_backdrop(ui, &style);
+        self.lyrics_view(ui, false, &style);
+    }
+
+    /// The colours of the lyrics page, taken from the active theme so it matches the rest of
+    /// Tonebox in every dark and light theme.
+    fn lyrics_style(&self, ui: &Ui) -> crate::lyrics_view::Style {
+        crate::lyrics_view::Style::new(self.c("text"), self.c("subtext"), self.c("accent"), self.c("main"), self.c("card"), ui.ctx().pixels_per_point())
+    }
+
+    /// The moving backdrop: the blurred cover, the cover's three colours drifting over it and the
+    /// theme's own colour, like the full screen. Frozen in place when the system asks for less
+    /// motion.
+    fn lyrics_backdrop(&mut self, ui: &Ui, style: &crate::lyrics_view::Style) {
+        let rect = ui.max_rect();
+        let url = if self.state.ad || self.state.img.is_empty() { String::new() } else { self.state.img.clone() };
+        let (tint, blur) = if url.is_empty() {
+            (None, None)
         } else {
-            std::mem::replace(&mut self.lyrics_main, LyricsScroll::new())
+            let tint = self.images.tint(&url);
+            let blur = self.images.blurred(&url);
+            (tint, blur)
         };
-        // Where the line that plays has to sit: the middle of the list. The position comes from the
-        // frame before, which is the same list, so one frame of lag is invisible.
-        if st.follow {
-            if let (Some(mid), true) = (st.line_center, st.view_center.abs() > 1.0) {
-                st.target = (st.scroll + (mid - st.view_center)).max(0.0);
-                st.follow = false;
-                st.glide_until = Instant::now() + Duration::from_millis(700);
+        let t = if self.less_motion { 0.0 } else { ui.input(|i| i.time) as f32 };
+        crate::lyrics_view::backdrop(ui.painter(), rect, style, tint, blur, t);
+    }
+
+    /// The words, with the song and its progress above them, in a reading column that stays
+    /// centred and readable from a small window up to a 3440-wide screen. `compact` is the small
+    /// window: no kicker, less air, the same look.
+    fn lyrics_view(&mut self, ui: &mut Ui, compact: bool, style: &crate::lyrics_view::Style) {
+        self.ensure_lyrics();
+        self.ask_word_times();
+        if !self.less_motion {
+            ui.ctx().request_repaint_after(Duration::from_millis(crate::lyrics_view::DRIFT_MS));
+        }
+        let avail_w = ui.available_width();
+        let (x0, col_w) = crate::lyrics_view::column(avail_w, compact);
+        let (title, who, words_from) = match &self.lyrics {
+            Some(Ok(l)) if l.has_lines() => (l.name.clone(), l.artist.clone(), l.words_from.clone()),
+            _ => (self.state.name.clone(), self.state.artists.first().map(|a| a.name.clone()).unwrap_or_default(), String::new()),
+        };
+        let has_lines = matches!(&self.lyrics, Some(Ok(l)) if l.has_lines());
+        // The header sits in the same reading column as the lines, so the whole view reads as one
+        // column on a wide screen.
+        let title_size = if compact { 16.0 } else { 21.0 };
+        let top_pad = if compact { 2.0 } else { 12.0 };
+        // The top row holds the kicker on the left and the way to the small window on the right.
+        let meta_h = if compact { 0.0 } else { 34.0 };
+        let title_h = if compact { 21.0 } else { 28.0 };
+        let artist_h = if who.trim().is_empty() { 0.0 } else if compact { 17.0 } else { 19.0 };
+        let note_h = if words_from.is_empty() || !has_lines { 0.0 } else { 15.0 };
+        let bar_h = if compact { 6.0 } else { 8.0 };
+        let hdr_h = top_pad + meta_h + title_h + artist_h + note_h + 10.0 + bar_h + if compact { 4.0 } else { 10.0 };
+        let (hdr, _) = ui.allocate_exact_size(vec2(avail_w, hdr_h), Sense::hover());
+        let p = ui.painter().clone();
+        let left = hdr.left() + x0;
+        let mut y = hdr.top() + top_pad;
+        if !compact {
+            p.text(pos2(left, y + meta_h * 0.5), Align2::LEFT_CENTER, "LYRICS", bold(11.0), with_alpha(style.sub, 0.72));
+            let label = if self.lyrics_popout { "Window is open" } else { "Open in a window" };
+            let g = p.layout_no_wrap(label.to_string(), bold(12.0), style.text);
+            let bw = g.size().x + 26.0;
+            let br = Rect::from_min_size(pos2(left + col_w - bw, y), vec2(bw, 28.0));
+            let resp = ui.interact(br, ui.make_persistent_id("lyrics-popout"), if self.lyrics_popout { Sense::hover() } else { Sense::click() });
+            let fill = if resp.hovered() && !self.lyrics_popout { with_alpha(style.text, 0.16) } else { with_alpha(style.text, 0.08) };
+            p.rect_filled(br, 14.0, fill);
+            p.rect_stroke(br, 14.0, Stroke::new(1.0, with_alpha(style.sub, 0.35)), StrokeKind::Inside);
+            let label_col = if self.lyrics_popout { with_alpha(style.text, 0.6) } else if resp.hovered() { style.text } else { mix(style.text, style.sub, 0.2) };
+            p.galley(pos2(br.center().x - g.size().x * 0.5, br.center().y - g.size().y * 0.5), g, label_col);
+            if resp.clicked() && !self.lyrics_popout {
+                self.set_lyrics_window(true);
             }
+            y += meta_h;
         }
-        // The list glides to the line that plays, unless the system asks for less motion.
-        let gliding = !self.less_motion
-            && Instant::now() < st.glide_until
-            && (st.scroll - st.target).abs() > 0.5;
-        let mut area = egui::ScrollArea::vertical()
-            .id_salt(if compact { "lyrics-window" } else { "lyrics" })
-            .auto_shrink([false, false]);
-        if gliding {
-            area = area.vertical_scroll_offset(st.scroll);
+        if !title.trim().is_empty() {
+            text_clip(&p, pos2(left, y), Align2::LEFT_TOP, &title, bold(title_size), style.text, col_w);
         }
-        let out = area.show(ui, |ui| {
+        y += title_h;
+        if !who.trim().is_empty() {
+            text_clip(&p, pos2(left, y), Align2::LEFT_TOP, &who, regular(if compact { 12.5 } else { 13.5 }), with_alpha(style.sub, 0.9), col_w);
+            y += artist_h;
+        }
+        if !words_from.is_empty() && has_lines {
+            text_clip(&p, pos2(left, y), Align2::LEFT_TOP, &format!("Word times: {words_from}"), regular(10.5), with_alpha(style.sub, 0.55), col_w);
+            y += note_h;
+        }
+        y += 10.0;
+        let bar = Rect::from_min_size(pos2(left, y), vec2(col_w, bar_h));
+        let frac = (self.progress_ms() / self.state.dur.max(1.0)).clamp(0.0, 1.0) as f32;
+        crate::lyrics_view::progress(&p, bar, frac, style.accent, style.sub);
+
+        let view_h = ui.available_height().max(120.0);
+        if !has_lines {
+            let msg_size = (col_w / 30.0).clamp(15.0, 22.0);
             ui.horizontal(|ui| {
-                ui.add_space(pad);
+                ui.add_space(x0 + 2.0);
                 ui.vertical(|ui| {
-                    let inner = (ui.available_width() - pad).max(160.0);
-                    ui.set_max_width(inner);
-                    match &answer {
+                    ui.set_max_width(col_w);
+                    match &self.lyrics {
                         None if self.state.uri.is_empty() => {
-                            ui.label(egui::RichText::new(crate::lyrics::empty_message("none")).font(regular(base * 0.9)).color(with_alpha(sub, 0.9)));
+                            ui.label(egui::RichText::new(crate::lyrics::empty_message("none")).font(regular(msg_size)).color(with_alpha(style.sub, 0.9)));
                         }
                         None => {
                             ui.horizontal(|ui| {
                                 ui.spinner();
-                                ui.label(egui::RichText::new("Looking for the lyrics…").font(regular(base * 0.8)).color(with_alpha(sub, 0.9)));
+                                ui.label(egui::RichText::new("Looking for the lyrics…").font(regular(msg_size * 0.85)).color(with_alpha(style.sub, 0.9)));
                             });
                         }
                         Some(Err(e)) => {
-                            ui.label(egui::RichText::new(e).font(regular(base * 0.85)).color(with_alpha(sub, 0.9)));
+                            ui.label(egui::RichText::new(e.as_str()).font(regular(msg_size * 0.9)).color(with_alpha(style.sub, 0.9)));
                         }
-                        Some(Ok(l)) if l.has_lines() => self.lyrics_lines(ui, base, &mut st),
                         Some(Ok(l)) => {
-                            ui.label(egui::RichText::new(crate::lyrics::empty_message(&l.why)).font(regular(base * 0.85)).color(with_alpha(sub, 0.9)));
+                            ui.label(egui::RichText::new(crate::lyrics::empty_message(&l.why)).font(regular(msg_size * 0.9)).color(with_alpha(style.sub, 0.9)));
                         }
                     }
                 });
             });
-            ui.add_space(28.0);
-        });
-        st.scroll = out.state.clamped_offset().y;
-        st.view_center = out.inner_rect.center().y;
-        let dt = st.anim_at.elapsed().as_secs_f32().clamp(0.0, 0.1);
-        st.anim_at = Instant::now();
-        if gliding {
-            // A short, soft move: most of the distance in about a fifth of a second.
-            let k = 1.0 - (-dt * 11.0).exp();
-            st.scroll += (st.target - st.scroll) * k;
-            ui.ctx().request_repaint();
+            return;
         }
-        if compact {
-            self.lyrics_pop = st;
-        } else {
-            self.lyrics_main = st;
-        }
-    }
-
-    /// The lines: the one that plays is large and warm, with a soft glow that moves with the
-    /// music; the others are smaller and quieter. A line with a moment of its own jumps there.
-    fn lyrics_lines(&mut self, ui: &mut Ui, base: f32, st: &mut LyricsScroll) {
-        let Some(Ok(l)) = self.lyrics.clone() else { return };
-        let (text, sub, accent) = (self.c("text"), self.c("subtext"), self.c("accent"));
-        // Only Spotify's own line-synced answer has moments; see Lyrics::timed.
-        let timed = l.timed();
-        // The player's own position, refreshed by the bridge four times a second while this page
-        // is open (Cmd::LyricsWatch), so a line is lit when the song really is there.
         let pos = self.progress_ms();
-        let cur = l.line_at(pos);
-        if cur != st.line {
-            st.line = cur;
-            st.follow = true;
-        }
-        st.line_center = None;
-        let width = ui.available_width();
-        // A slow breath on the glow, so it lives with the music without blinking. Still when the
-        // system asks for less motion.
-        let pulse = if self.less_motion { 1.0 } else { 0.9 + 0.1 * (self.started.elapsed().as_secs_f32() * 1.3).sin() };
-        for (i, line) in l.lines.iter().enumerate() {
-            let lit = Some(i) == cur;
-            let dist = match cur {
-                Some(c) => (i as f32 - c as f32).abs(),
-                None => 99.0,
-            };
-            let size = if lit { base * 1.3 } else { base * 0.95 };
-            let font = if lit { bold(size) } else { regular(size) };
-            let col = if lit {
-                mix(text, accent, 0.22)
-            } else if timed {
-                with_alpha(sub, 0.32 + 0.45 * (-dist / 3.5).exp())
-            } else {
-                with_alpha(text, 0.72)
-            };
-            // A line with word moments glows the word that plays. One moment per word is
-            // required: a list that does not line up with the words lights nothing, so the page
-            // never colours the wrong word.
-            let runs = if lit && line.word_timed() { line_runs(&line.words) } else { Vec::new() };
-            let words = runs.iter().filter(|(_, space)| !*space).count();
-            let moments = line.syllables.iter().filter(|s| !s.text.trim().is_empty()).count();
-            let word = if lit && words > 0 && words == moments { l.word_at(i, pos) } else { None };
-            let mut job = egui::text::LayoutJob::default();
-            if let Some(w) = word {
-                let mut k = 0usize;
-                for (part, space) in &runs {
-                    let here = !*space && k == w;
-                    let color = if here { mix(text, accent, 0.55) } else { col };
-                    job.append(part, 0.0, egui::TextFormat { font_id: font.clone(), color, extra_letter_spacing: if lit { 0.25 } else { 0.1 }, ..Default::default() });
-                    if !*space {
-                        k += 1;
-                    }
-                }
-            } else {
-                job = egui::text::LayoutJob::single_section(
-                    line.words.clone(),
-                    egui::TextFormat { font_id: font, color: col, extra_letter_spacing: if lit { 0.25 } else { 0.1 }, ..Default::default() },
-                );
+        let less_motion = self.less_motion;
+        let epoch = self.lyrics_epoch;
+        let salt: &'static str = if compact { "lyrics-window" } else { "lyrics" };
+        let clicked = if let Some(Ok(l)) = self.lyrics.as_ref() {
+            let st = if compact { &mut self.lyrics_pop } else { &mut self.lyrics_main };
+            crate::lyrics_view::lines(ui, l, st, style, epoch, col_w, view_h, pos, less_motion, salt)
+        } else {
+            None
+        };
+        if let Some(i) = clicked {
+            if let Some(ms) = self.lyrics.as_ref().and_then(|r| r.as_ref().ok()).and_then(|l| l.jump_ms(i)) {
+                self.jump_to(ms);
             }
-            job.wrap = egui::text::TextWrapping { max_width: (width - 26.0).max(60.0), ..Default::default() };
-            let galley = ui.painter().layout_job(job);
-            // Where that word sits on screen, read from the laid-out text itself. A word that
-            // wraps onto two rows is left alone: its glow would cover the whole line.
-            let word_rect = word.and_then(|w| {
-                let (mut chars, mut k) = (0usize, 0usize);
-                let (mut from, mut to) = (0usize, 0usize);
-                for (part, space) in &runs {
-                    let n = part.chars().count();
-                    if !*space {
-                        if k == w {
-                            from = chars;
-                            to = chars + n;
-                        }
-                        k += 1;
-                    }
-                    chars += n;
-                }
-                let a = galley.pos_from_cursor(egui::text::CCursor::new(from));
-                let b = galley.pos_from_cursor(egui::text::CCursor::new(to));
-                ((a.top() - b.top()).abs() < 1.0).then(|| Rect::from_min_max(pos2(a.left(), a.top()), pos2(b.left(), b.bottom())))
-            });
-            let row_h = galley.size().y + if lit { 30.0 } else { 18.0 };
-            let sense = if timed { Sense::click() } else { Sense::hover() };
-            let (rect, resp) = ui.allocate_exact_size(vec2(width, row_h), sense);
-            if lit {
-                // A wide, soft glow in the accent colour, and a light band under the words.
-                let c = rect.center();
-                let rx = (rect.width() * 0.6).max(120.0);
-                let ry = (rect.height() * 1.5).max(40.0);
-                let mut mesh = egui::Mesh::default();
-                // With a word glowing, the line stays lit but softer, so the word stands out.
-                let line_glow = if word.is_some() { 0.10 } else { 0.17 };
-                mesh.colored_vertex(c, with_alpha(accent, line_glow * pulse));
-                let n = 32;
-                for k in 0..=n {
-                    let a = k as f32 / n as f32 * std::f32::consts::TAU;
-                    mesh.colored_vertex(c + vec2(a.cos() * rx, a.sin() * ry), with_alpha(accent, 0.0));
-                }
-                for k in 1..=n as u32 {
-                    mesh.add_triangle(0, k, k + 1);
-                }
-                ui.painter().add(egui::Shape::mesh(mesh));
-                ui.painter().rect_filled(rect.shrink2(vec2(0.0, 3.0)), 12.0, with_alpha(accent, 0.06 * pulse));
-                // The word's own glow, in the same colour and with the same slow breath. With
-                // less motion it does not breathe: the word is only brighter.
-                if let Some(wr) = word_rect {
-                    if !self.less_motion {
-                        // The rects from the galley are relative to its own corner, so they
-                        // are moved to where the words really sit on screen.
-                        let at = pos2(rect.left() + 13.0, rect.center().y - galley.size().y / 2.0);
-                        let wr = wr.translate(at.to_vec2());
-                        let wc = wr.center();
-                        let rx = wr.width() * 0.55 + 16.0;
-                        let ry = (wr.height() * 0.9).max(12.0);
-                        let mut wm = egui::Mesh::default();
-                        wm.colored_vertex(wc, with_alpha(accent, 0.30 * pulse));
-                        for k in 0..=20 {
-                            let a = k as f32 / 20.0 * std::f32::consts::TAU;
-                            wm.colored_vertex(wc + vec2(a.cos() * rx, a.sin() * ry), with_alpha(accent, 0.0));
-                        }
-                        for k in 1..=20u32 {
-                            wm.add_triangle(0, k, k + 1);
-                        }
-                        ui.painter().add(egui::Shape::mesh(wm));
-                    }
-                }
-                st.line_center = Some(rect.center().y);
-            } else if timed && resp.hovered() {
-                ui.painter().rect_filled(rect, 12.0, with_alpha(text, 0.05));
-            }
-            ui.painter().galley(pos2(rect.left() + 13.0, rect.center().y - galley.size().y / 2.0), galley, col);
-            if timed {
-                // A line with a moment shows a hand and says where it goes: one without a moment
-                // shows neither, so it does not look like it can be clicked.
-                if resp.hovered() {
-                    ui.ctx().set_cursor_icon(egui::CursorIcon::PointingHand);
-                }
-                if resp.on_hover_text(format!("Jump to {}", fmt_ms(line.ms as f64))).clicked() {
-                    if let Some(ms) = l.jump_ms(i) {
-                        self.jump_to(ms);
-                    }
-                }
-            }
-            // Without the glide, the lit line is still brought back into view.
-            if lit && self.less_motion {
-                let view = ui.clip_rect();
-                if rect.top() < view.top() + 8.0 || rect.bottom() > view.bottom() - 8.0 {
-                    ui.scroll_to_rect(rect, Some(egui::Align::Center));
-                }
-            }
-            ui.add_space(2.0);
         }
     }
 
@@ -2771,7 +2596,8 @@ impl TonApp {
     /// What the lyrics window shows: the song, a close button and the lines.
     fn lyrics_window_body(&mut self, ui: &mut Ui) {
         // The same look as the page in the main window, with less air and its own close button.
-        self.lyrics_backdrop(ui);
+        let style = self.lyrics_style(ui);
+        self.lyrics_backdrop(ui, &style);
         let (text, sub) = (self.c("text"), self.c("subtext"));
         ui.add_space(8.0);
         ui.horizontal(|ui| {
@@ -2784,7 +2610,7 @@ impl TonApp {
                 }
             });
         });
-        self.lyrics_view(ui, true);
+        self.lyrics_view(ui, true, &style);
     }
 
     fn main_view(&mut self, ui: &mut Ui) {
@@ -5488,6 +5314,17 @@ impl eframe::App for TonApp {
     fn ui(&mut self, ui: &mut Ui, _frame: &mut eframe::Frame) {
         let ctx = ui.ctx().clone();
         self.frame += 1;
+        let frame_begin = Instant::now();
+        if let Some(p) = &mut self.frame_probe {
+            if self.route == Route::Lyrics {
+                if let Some(last) = p.last_start {
+                    p.intervals.push((frame_begin - last).as_secs_f32() * 1000.0);
+                }
+                p.last_start = Some(frame_begin);
+            } else {
+                p.last_start = None;
+            }
+        }
         if self.frame == 1 {
             trace("first frame");
         }
@@ -5510,6 +5347,11 @@ impl eframe::App for TonApp {
         }
 
         let full = ui.max_rect();
+        if self.shot_popout {
+            // TONEBOX_SHOT_POPOUT=WxH: the body of the small lyrics window, in this viewport.
+            ui.painter().rect_filled(full, 0.0, self.c("main"));
+            self.lyrics_window_body(ui);
+        } else {
         let root_bg = self.c("sidebar");
         ui.painter().rect_filled(full, 0.0, root_bg);
         // Cover glow: a soft wash of the cover's colour behind the panels.
@@ -5628,6 +5470,7 @@ impl eframe::App for TonApp {
             }
         }
 
+        }
         self.splash(&ctx, full);
 
         // --screenshot: about 120 frames, wait a little longer for Spotify's data, save, exit.
@@ -5637,7 +5480,14 @@ impl eframe::App for TonApp {
                 ctx.send_viewport_cmd(egui::ViewportCommand::Close);
             } else if !shot.requested {
                 let ready = if self.route == Route::Lyrics {
-                    self.frame >= 120 && self.splash_gone() && self.lyrics.is_some()
+                    // Wait until the list has glided to the active line, so the picture is calm.
+                    let settled = match &self.lyrics {
+                        Some(Ok(l)) if self.shot_popout => self.lyrics_pop.settled(l.timed()),
+                        Some(Ok(l)) => self.lyrics_main.settled(l.timed()),
+                        Some(_) => true,
+                        None => false,
+                    };
+                    self.frame >= 120 && self.splash_gone() && self.lyrics.is_some() && self.images.pending() == 0 && settled
                 } else if self.route == Route::Stats {
                     // The two lists come from Spotify: wait until the page has real figures.
                     self.frame >= 120 && self.splash_gone() && self.stats.is_some() && !self.recent.is_empty()
@@ -5703,6 +5553,11 @@ impl eframe::App for TonApp {
             self.mini_window(&ctx);
         }
         let _ = self.screenshot_ready();
+        if let Some(p) = &mut self.frame_probe {
+            if self.route == Route::Lyrics && p.last_start.is_some() {
+                p.works.push(frame_begin.elapsed().as_secs_f32() * 1000.0);
+            }
+        }
     }
 
     fn clear_color(&self, _visuals: &egui::Visuals) -> [f32; 4] {
@@ -5713,6 +5568,9 @@ impl eframe::App for TonApp {
 
 impl Drop for TonApp {
     fn drop(&mut self) {
+        if let Some(p) = &self.frame_probe {
+            p.finish();
+        }
         // Stop hiding first, so the window handed back below stays where it is.
         engine::KEEP_HIDDEN.store(false, Ordering::SeqCst);
         if self.screenshot.is_none() && self.library_loaded {

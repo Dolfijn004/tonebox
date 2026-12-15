@@ -15,6 +15,7 @@ mod images;
 mod log_report;
 mod logger;
 mod lyrics;
+mod lyrics_view;
 mod mini;
 mod report_ui;
 mod stats;
@@ -61,7 +62,8 @@ fn main() -> eframe::Result {
         // Linux: the window's id, matching the menu entry (tonebox.desktop).
         .with_app_id("tonebox")
         .with_inner_size(size.unwrap_or([1440.0, 900.0]))
-        .with_min_inner_size([800.0, 600.0])
+        // A screenshot may ask for a smaller window than the app lets a person make by hand.
+        .with_min_inner_size(if screenshot.is_some() { [300.0, 260.0] } else { [800.0, 600.0] })
         .with_icon(std::sync::Arc::new(app::logo_icon()));
     if screenshot.is_some() {
         // Open without taking focus, and on Windows behind other windows.
