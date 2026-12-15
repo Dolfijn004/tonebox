@@ -237,7 +237,7 @@ impl TonApp {
                                         let resp = if r.bundled {
                                             resp.on_hover_text("Writes Tonebox's own file, adds it to Spicetify and runs spicetify apply")
                                         } else {
-                                            resp.on_hover_text("Downloads it from the link the Marketplace used, adds it to Spicetify and runs spicetify apply")
+                                            resp.on_hover_text("Downloads it from the Marketplace link, adds it to Spicetify and runs spicetify apply")
                                         };
                                         if resp.clicked() && !ext_busy {
                                             install = Some((r.file.clone(), r.url.clone()));

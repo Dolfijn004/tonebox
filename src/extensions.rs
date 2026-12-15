@@ -221,6 +221,16 @@ pub fn known(file: &str) -> Option<&'static Known> {
     KNOWN.iter().find(|k| k.file == file)
 }
 
+/// The Marketplace download link for an extension Tonebox knows by name, even before the
+/// Marketplace has installed it on this PC. The adblocker row needs it so a new person can press
+/// Install without first opening Spotify's Marketplace.
+pub fn marketplace_url(file: &str) -> Option<&'static str> {
+    match file {
+        "adblock.js" => Some("https://raw.githubusercontent.com/rxri/spicetify-extensions/main/adblock/adblock.js"),
+        _ => None,
+    }
+}
+
 /// What a row can be.
 #[derive(Clone, Copy, PartialEq, Eq, Debug)]
 pub enum State {
@@ -254,7 +264,8 @@ pub struct Row {
     pub notice: Option<&'static str>,
     /// The file on disk is the stock one, while Tonebox carries a better version.
     pub stale: bool,
-    /// Where the Marketplace took this file from, when it installed it there.
+    /// Where the Marketplace took this file from, when it installed it there, or the known
+    /// Marketplace link for a row that was never installed.
     pub url: Option<String>,
 }
 
@@ -291,6 +302,7 @@ impl Row {
 /// The list the page shows: every extension Tonebox knows, with its real state.
 pub fn rows(setup: &SpicetifySetup, live: &[String], urls: &BTreeMap<String, String>) -> Vec<Row> {
     fn row(file: &str, path: Option<PathBuf>, enabled: bool, listed: bool, description: &str, url: Option<String>) -> Row {
+        let url = url.or_else(|| marketplace_url(file).map(str::to_string));
         let k = known(file);
         let own = bundled(file);
         let stale = match (own, path.as_ref().and_then(|p| std::fs::read_to_string(p).ok())) {
@@ -327,6 +339,13 @@ pub fn rows(setup: &SpicetifySetup, live: &[String], urls: &BTreeMap<String, Str
     for (file, url) in urls {
         if !out.iter().any(|r| &r.file == file) {
             out.push(row(file, None, false, true, "", Some(url.clone())));
+        }
+    }
+    // The adblocker is offered to every person, even before the Marketplace has installed it on
+    // this PC: the Marketplace's own link is known, so Install can work.
+    for k in KNOWN {
+        if marketplace_url(k.file).is_some() && !out.iter().any(|r| r.file == k.file) {
+            out.push(row(k.file, None, false, false, "", None));
         }
     }
     out.sort_by_key(|r| (!r.attention(), !r.installed(), !r.enabled, r.title.to_lowercase()));
@@ -547,6 +566,32 @@ mod tests {
         assert!(note.contains("Spicetify Marketplace") && note.contains("you decide"), "the warning names the source and the choice");
     }
 
+    /// A new person does not have the Marketplace record yet. The adblocker row still appears with
+    /// Install, using the public link of the Marketplace extension, and Tonebox still carries no
+    /// adblocker of its own.
+    #[test]
+    fn the_adblocker_is_offered_before_the_marketplace_installed_it() {
+        let list = rows(&SpicetifySetup::default(), &[], &BTreeMap::new());
+        let row = list.iter().find(|r| r.file == "adblock.js").expect("the adblock row is there for a new person");
+        assert_eq!(row.state(), State::Missing);
+        assert!(!row.installed());
+        assert!(!row.bundled, "Tonebox does not carry an adblocker of its own");
+        assert!(row.fixable(), "Install must be offered");
+        assert_eq!(
+            row.url.as_deref(),
+            Some("https://raw.githubusercontent.com/rxri/spicetify-extensions/main/adblock/adblock.js"),
+            "the row uses the Marketplace extension's own link"
+        );
+        assert!(row.notice.is_some(), "the row still warns about the choice");
+        let v: Value = serde_json::from_str(ADBLOCK).unwrap();
+        let urls = urls_from_export(&v);
+        assert_eq!(
+            row.url.as_deref(),
+            urls.get("adblock.js").map(String::as_str),
+            "the fallback link is the same link the Marketplace records"
+        );
+    }
+
     /// The Marketplace alone can name an extension: its row offers Install even when Spicetify's
     /// config no longer lists it.
     #[test]
@@ -580,7 +625,8 @@ mod tests {
         assert!(p.exists() && p.ends_with("extra-tools.js"));
         assert_eq!(std::fs::read_to_string(&p).unwrap(), "// extra\n");
         let list = rows(&setup(&[("extra-tools.js", true)]), &["extra-tools.js".into()], &BTreeMap::new());
-        assert_eq!(list[0].state(), State::On);
+        let row = list.iter().find(|r| r.file == "extra-tools.js").expect("row");
+        assert_eq!(row.state(), State::On);
         let _ = std::fs::remove_dir_all(&dir);
     }
 
@@ -594,7 +640,8 @@ mod tests {
         assert!(!dir.join(file).exists());
         assert_eq!(remove(&dir, file), Ok(false), "a second Remove is harmless");
         let list = rows(&SpicetifySetup::default(), &[file.into()], &BTreeMap::new());
-        assert_eq!(list[0].state(), State::Missing);
+        let row = list.iter().find(|r| r.file == file).expect("row");
+        assert_eq!(row.state(), State::Missing);
         let _ = std::fs::remove_dir_all(&dir);
     }
 
@@ -737,7 +784,8 @@ mod tests {
         let mut s = setup(&[("webnowplaying.js", true)]);
         s.extensions[0].path = Some(dir.join("webnowplaying.js"));
         let list = rows(&s, &[], &BTreeMap::new());
-        assert!(list[0].stale, "the row knows its file is not Tonebox's version");
+        let row = list.iter().find(|r| r.file == "webnowplaying.js").expect("the WebNowPlaying row");
+        assert!(row.stale, "the row knows its file is not Tonebox's version");
         let _ = std::fs::remove_dir_all(&dir);
     }
 
