@@ -239,7 +239,7 @@ pub fn page(app: &mut TonApp, ui: &mut Ui) {
                 });
                 ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
                     let on = prefs.flag("audio.normalize_v2").unwrap_or(false);
-                    if let Some(next) = switch(ui, on, true, accent, sub) {
+                    if let Some(next) = switch(ui, on, true, accent, sub, "Turn on in Spicetify's config", "Turn off in Spicetify's config") {
                         prefs.set("audio.normalize_v2", if next { "true" } else { "false" });
                         changed = true;
                     }
@@ -259,7 +259,7 @@ pub fn page(app: &mut TonApp, ui: &mut Ui) {
                     ui.label(egui::RichText::new(format!("{} · keys audio.crossfade_v2, audio.crossfade.time_v2", where_line())).font(regular(12.0)).color(sub));
                 });
                 ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
-                    if let Some(next) = switch(ui, fade_on, true, accent, sub) {
+                    if let Some(next) = switch(ui, fade_on, true, accent, sub, "Turn on in Spicetify's config", "Turn off in Spicetify's config") {
                         prefs.set("audio.crossfade_v2", if next { "true" } else { "false" });
                         if next {
                             prefs.set("audio.crossfade.time_v2", &format!("{}", (fade_s.max(1.0) * 1000.0) as u32));

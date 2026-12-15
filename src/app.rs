@@ -4048,7 +4048,7 @@ impl TonApp {
                                     }
                                     if r.installed() {
                                         let can_toggle = self.setup.cli.is_some();
-                                        if let Some(next) = switch(ui, r.enabled, can_toggle, accent, sub) {
+                                        if let Some(next) = switch(ui, r.enabled, can_toggle, accent, sub, "Turn on in Spicetify's config", "Turn off in Spicetify's config") {
                                             toggles.push((r.file.clone(), next));
                                         }
                                     }
@@ -5296,7 +5296,7 @@ fn badge(ui: &mut Ui, s: &str, c: Color32) {
 
 /// A small on/off switch. It is its own control, so the row does not look like a form.
 /// Returns the new value when the person clicked it.
-fn switch(ui: &mut Ui, is_on: bool, enabled: bool, accent: Color32, sub: Color32) -> Option<bool> {
+fn switch(ui: &mut Ui, is_on: bool, enabled: bool, accent: Color32, sub: Color32, on_hover: &str, off_hover: &str) -> Option<bool> {
     let (rect, resp) = ui.allocate_exact_size(vec2(36.0, 20.0), if enabled { Sense::click() } else { Sense::hover() });
     let next = if resp.clicked() && enabled { Some(!is_on) } else { None };
     let p = ui.painter();
@@ -5304,7 +5304,7 @@ fn switch(ui: &mut Ui, is_on: bool, enabled: bool, accent: Color32, sub: Color32
     p.rect_filled(rect, 10.0, track);
     let knob_x = if is_on { rect.right() - 10.0 } else { rect.left() + 10.0 };
     p.circle_filled(pos2(knob_x, rect.center().y), 7.0, if is_on { on(accent) } else { Color32::WHITE });
-    resp.on_hover_text(if is_on { "Turn off in Spicetify's config" } else { "Turn on in Spicetify's config" });
+    resp.on_hover_text(if is_on { off_hover } else { on_hover });
     next
 }
 

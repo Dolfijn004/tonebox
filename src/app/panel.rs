@@ -218,14 +218,7 @@ fn toggle_row(ui: &mut Ui, title: &str, body: &str, value: bool, text: Color32, 
             ui.label(egui::RichText::new(body).font(regular(11.0)).color(sub));
         });
         ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
-            let (rect, resp) = ui.allocate_exact_size(vec2(36.0, 20.0), Sense::click());
-            let p = ui.painter();
-            p.rect_filled(rect, 10.0, if value { accent } else { with_alpha(sub, 0.35) });
-            let knob_x = if value { rect.right() - 10.0 } else { rect.left() + 10.0 };
-            p.circle_filled(pos2(knob_x, rect.center().y), 7.0, if value { on(accent) } else { Color32::WHITE });
-            if resp.on_hover_text(if value { "On" } else { "Off" }).clicked() {
-                next = Some(!value);
-            }
+            next = super::switch(ui, value, true, accent, sub, "Off", "On");
         });
     });
     next

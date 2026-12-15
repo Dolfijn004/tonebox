@@ -279,7 +279,7 @@ pub fn section(app: &mut TonApp, ui: &mut egui::Ui) {
             ui.horizontal(|ui| {
                 ui.label(egui::RichText::new("Equaliser").font(bold(17.0)).color(text));
                 ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
-                    if let Some(v) = our_switch(ui, state.bands.on, accent, sub) {
+                    if let Some(v) = super::switch(ui, state.bands.on, true, accent, sub, "Turn the equaliser on", "Turn the equaliser off") {
                         state.bands.on = v;
                         changed = true;
                     }
@@ -479,29 +479,6 @@ fn band_slider(
         }
     }
     false
-}
-
-/// A small on/off switch in Tonebox's style, with its own hover text.
-fn our_switch(ui: &mut egui::Ui, is_on: bool, accent: Color32, sub: Color32) -> Option<bool> {
-    let (rect, resp) = ui.allocate_exact_size(vec2(36.0, 20.0), Sense::click());
-    let p = ui.painter();
-    p.rect_filled(
-        rect,
-        10.0,
-        if is_on { accent } else { with_alpha(sub, 0.35) },
-    );
-    let knob = if is_on {
-        rect.right() - 10.0
-    } else {
-        rect.left() + 10.0
-    };
-    p.circle_filled(
-        pos2(knob, rect.center().y),
-        7.0,
-        if is_on { on(accent) } else { Color32::WHITE },
-    );
-        let resp = resp.on_hover_text(if is_on { "Turn the equaliser off" } else { "Turn the equaliser on" });
-    if resp.clicked() { Some(!is_on) } else { None }
 }
 
 /// A preset chip: the picked one is filled with the accent colour.
