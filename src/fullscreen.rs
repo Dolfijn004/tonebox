@@ -79,8 +79,8 @@ pub fn layout(rect: Rect) -> Layout {
     let bar = Rect::from_center_size(pos2(cx, bar_y), vec2(text_w, 16.0));
     let sizes = [36.0, 56.0, 36.0, 32.0];
     let gap = 18.0;
-    let total: f32 = sizes.iter().sum::<f32>() + gap * 3.0;
-    let mut x = cx - total / 2.0;
+    // Anchor the play button on the centre, so it sits exactly over the progress line.
+    let mut x = cx - sizes[0] - gap - sizes[1] / 2.0;
     let mut buttons = [Rect::NOTHING; 4];
     for (i, s) in sizes.iter().enumerate() {
         buttons[i] = Rect::from_center_size(pos2(x + s / 2.0, buttons_y), Vec2::splat(*s));
@@ -402,6 +402,8 @@ mod tests {
                 }
             }
             assert!(l.text_w >= 200.0, "{w}x{h}: the title has room");
+            assert_eq!(l.buttons[1].center().x, l.bar.center().x, "{w}x{h}: play is centred over the progress line");
+            assert_eq!(l.buttons[1].center().x, r.center().x, "{w}x{h}: play is in the middle of the window");
         }
     }
 

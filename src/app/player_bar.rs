@@ -1,5 +1,45 @@
 use super::*;
 
+const CONTROL_BTN: f32 = 32.0;
+const CONTROL_GAP: f32 = 8.0;
+const CONTROL_GAP_TIGHT: f32 = 4.0;
+const EXTRAS_GAP: f32 = 14.0;
+const EXTRAS_GAP_TIGHT: f32 = 8.0;
+const VOLUME_W: f32 = 93.0;
+const VOLUME_W_MIN: f32 = 36.0;
+
+/// How much room the controls right of the play button need.
+fn controls_right_extent(lyrics: bool, spacing: f32, extras_gap: f32) -> f32 {
+    let extra = if lyrics { CONTROL_BTN + spacing } else { 0.0 };
+    CONTROL_BTN / 2.0 + spacing + CONTROL_BTN + spacing + CONTROL_BTN + extras_gap + extra + CONTROL_BTN
+}
+
+#[derive(Clone, Copy, Debug)]
+struct BarFit {
+    spacing: f32,
+    extras_gap: f32,
+    volume_w: f32,
+    right_extent: f32,
+}
+
+/// Play is anchored on the centre; the controls beside it may tighten and the volume bar may
+/// shorten when the window is narrow, so the transport stays centred without touching the right group.
+fn bar_fit(rect: Rect, cx: f32, lyrics: bool, fad: bool) -> BarFit {
+    let fixed_right = 237.0 + if fad { 36.0 } else { 0.0 };
+    let room = (rect.right() - 8.0 - fixed_right) - cx;
+    let mut spacing = CONTROL_GAP;
+    let mut extras_gap = EXTRAS_GAP;
+    let mut extent = controls_right_extent(lyrics, spacing, extras_gap);
+    if room < extent + 4.0 {
+        spacing = CONTROL_GAP_TIGHT;
+        extras_gap = EXTRAS_GAP_TIGHT;
+        extent = controls_right_extent(lyrics, spacing, extras_gap);
+    }
+    let squeeze = (extent + 2.0 - room).max(0.0);
+    let volume_w = (VOLUME_W - squeeze).max(VOLUME_W_MIN);
+    BarFit { spacing, extras_gap, volume_w, right_extent: extent }
+}
+
 impl TonApp {
     // ------------------------------------------------------------- player bar
     pub(super) fn player_bar(&mut self, ui: &mut Ui) {
@@ -71,14 +111,18 @@ impl TonApp {
             text_clip(&p, pos2(img.right() + 14.0, left.center().y), Align2::LEFT_CENTER, "Nothing playing", regular(14.0), sub, left_w - 80.0);
         }
 
-        // Centre: controls and progress.
+        // Centre: controls and progress. The play button is anchored on the scrubber midpoint;
+        // shuffle and previous sit to its left, the rest to its right.
         let cw = (rect.width() * 0.4).clamp(320.0, 722.0);
         let center = Rect::from_center_size(rect.center(), vec2(cw, rect.height()));
-        // Five transport buttons, then the lyrics and device buttons: 220 px of transport, a
-        // 14 px gap, and two 32 px buttons with 8 px between them.
-        let controls = Rect::from_center_size(pos2(center.center().x, center.top() + 24.0), vec2(306.0, 32.0));
-        ui.scope_builder(UiBuilder::new().max_rect(controls).layout(egui::Layout::left_to_right(egui::Align::Center)), |ui| {
-            ui.spacing_mut().item_spacing.x = 8.0;
+        let cx = center.center().x;
+        let cy = center.top() + 24.0;
+        let lyrics_on = crate::lyrics::visible(crate::lyrics::extension_on(&self.setup), self.info.as_ref().is_some_and(|i| crate::lyrics::premium(&i.product)));
+        let fad_on = fullscreen::icon_visible(&self.setup);
+        let fit = bar_fit(rect, cx, lyrics_on, fad_on);
+        let left_group = Rect::from_min_size(pos2(cx - 16.0 - fit.spacing - (CONTROL_BTN * 2.0 + fit.spacing), cy - 16.0), vec2(CONTROL_BTN * 2.0 + fit.spacing, 32.0));
+        ui.scope_builder(UiBuilder::new().max_rect(left_group).layout(egui::Layout::left_to_right(egui::Align::Center)), |ui| {
+            ui.spacing_mut().item_spacing.x = fit.spacing;
             let ad = st.ad;
             let sh_col = if st.shuffle { self.c("accent") } else { sub };
             let r = icon_button(ui, Icon::Shuffle, 32.0, 0.5, sh_col, if st.shuffle { self.c("accent-active") } else { text }, enabled && !ad);
@@ -91,6 +135,10 @@ impl TonApp {
             if icon_button(ui, Icon::Prev, 32.0, 0.5, sub, text, enabled && st.can_prev && !ad).on_hover_text("Previous").clicked() {
                 self.control("prev", json!(null));
             }
+        });
+        let play_rect = Rect::from_center_size(pos2(cx, cy), Vec2::splat(CONTROL_BTN));
+        ui.scope_builder(UiBuilder::new().max_rect(play_rect).layout(egui::Layout::left_to_right(egui::Align::Center)), |ui| {
+            ui.spacing_mut().item_spacing.x = 0.0;
             let (pr, presp) = ui.allocate_exact_size(Vec2::splat(32.0), if enabled { Sense::click() } else { Sense::hover() });
             let fill = if presp.hovered() { mix(text, Color32::WHITE, 0.3) } else { text };
             ui.painter().circle_filled(pr.center(), if presp.hovered() { 16.5 } else { 16.0 }, if enabled { fill } else { with_alpha(text, 0.4) });
@@ -101,6 +149,11 @@ impl TonApp {
                 self.state_at = Instant::now();
                 self.control("toggle", json!(null));
             }
+        });
+        let right_group = Rect::from_min_size(pos2(cx + 16.0 + fit.spacing, cy - 16.0), vec2((fit.right_extent - 16.0 - fit.spacing).max(0.0), 32.0));
+        ui.scope_builder(UiBuilder::new().max_rect(right_group).layout(egui::Layout::left_to_right(egui::Align::Center)), |ui| {
+            ui.spacing_mut().item_spacing.x = fit.spacing;
+            let ad = st.ad;
             if icon_button(ui, Icon::Next, 32.0, 0.5, sub, text, enabled && st.can_next && !ad).on_hover_text("Next").clicked() {
                 self.control("next", json!(null));
             }
@@ -117,8 +170,8 @@ impl TonApp {
             // row, so they are in view next to the play controls. The right side of the bar has the
             // second device button beside Now playing view and Queue. The lyrics button only exists
             // while Spotify can show lyrics: an extension is on, or the account is Premium.
-            ui.add_space(6.0);
-            if crate::lyrics::visible(crate::lyrics::extension_on(&self.setup), self.info.as_ref().is_some_and(|i| crate::lyrics::premium(&i.product))) {
+            ui.add_space((fit.extras_gap - fit.spacing).max(0.0));
+            if lyrics_on {
                 let mic = icon_button(ui, Icon::Mic, 32.0, 0.58, if self.route == Route::Lyrics { self.c("accent") } else { sub }, text, true)
                     .on_hover_text("Lyrics of the song that plays");
                 if mic.clicked() {
@@ -175,7 +228,7 @@ impl TonApp {
             ui.spacing_mut().item_spacing.x = 4.0;
             // Full App Display: the button sits at the far right, right of the volume bar, and it
             // exists only while its extension is on.
-            if fullscreen::icon_visible(&self.setup) {
+            if fad_on {
                 let open = self.fullscreen_open;
                 let r = icon_button(ui, if open { Icon::Collapse } else { Icon::Expand }, 32.0, 0.5, if open { self.c("accent") } else { sub }, text, true);
                 if r.on_hover_text(if open { "Leave the full screen (Escape)" } else { "Full screen" }).clicked() {
@@ -184,7 +237,7 @@ impl TonApp {
                 }
             }
             let vol = self.vol_drag.map(|(v, _)| v as f64).unwrap_or(st.vol);
-            let (resp, f) = slider_bar(ui, 93.0, vol as f32, with_alpha(sub, 0.3), text, self.c("accent"), text, enabled);
+            let (resp, f) = slider_bar(ui, fit.volume_w, vol as f32, with_alpha(sub, 0.3), text, self.c("accent"), text, enabled);
             // Scrolling over the volume bar (or its speaker button) turns it up or down.
             let wheel_zone = resp.rect.expand2(vec2(40.0, 12.0));
             if enabled && self.vol_drag.is_none() && ui.rect_contains_pointer(wheel_zone) {
@@ -500,4 +553,27 @@ pub(super) fn device_row(ui: &mut Ui, d: &Device, text: Color32, sub: Color32, h
         p.circle_filled(pos2(rect.right() - 10.0, rect.center().y), 5.0, green);
     }
     resp.on_hover_cursor(egui::CursorIcon::PointingHand).clicked()
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn the_play_button_anchor_keeps_the_controls_inside_at_narrow_widths() {
+        for gap in [4.0_f32, 8.0, 12.0, 16.0] {
+            for w in [800.0_f32, 900.0, 1024.0, 1440.0] {
+                let rect = Rect::from_min_size(pos2(gap / 2.0, 0.0), vec2(w - gap, 80.0));
+                let cx = rect.center().x;
+                for lyrics in [false, true] {
+                    for fad in [false, true] {
+                        let fit = bar_fit(rect, cx, lyrics, fad);
+                        let right_start = rect.right() - 8.0 - (237.0 + if fad { 36.0 } else { 0.0 }) + (VOLUME_W - fit.volume_w);
+                        assert!(cx + fit.right_extent <= right_start + 0.01, "{w} gap {gap} lyrics {lyrics} fad {fad}: controls overlap the right group by {}", cx + fit.right_extent - right_start);
+                        assert!(fit.volume_w >= VOLUME_W_MIN);
+                    }
+                }
+            }
+        }
+    }
 }
