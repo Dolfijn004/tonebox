@@ -75,5 +75,40 @@ Remote: 192.168.1.45
         assert_eq!(validate_repo("GekkeTovie/tonebox").unwrap(), "GekkeTovie/tonebox");
         assert!(validate_repo("bad-repo").is_err());
     }
+
+    #[test]
+    fn history_from_outcome_records_submission_details() {
+        let ok = SubmitOutcome {
+            success: true,
+            method_used: SubmitMode::GitHubToken,
+            issue_number: Some(42),
+            issue_url: Some("https://github.com/GekkeTovie/tonebox/issues/42".into()),
+            message: "Issue #42 created".into(),
+            copy_body_to_clipboard: None,
+        };
+        let entry = history_from_outcome("GekkeTovie/tonebox", "[Auto-Log] Crash", &ok);
+        assert_eq!(entry.repo, "GekkeTovie/tonebox");
+        assert_eq!(entry.title, "[Auto-Log] Crash");
+        assert_eq!(entry.method, "GitHub API");
+        assert_eq!(entry.issue_number, Some(42));
+        assert_eq!(entry.issue_url.as_deref(), Some("https://github.com/GekkeTovie/tonebox/issues/42"));
+        assert!(entry.success);
+        assert_eq!(entry.message, "Issue #42 created");
+        assert!(!entry.timestamp_utc.is_empty());
+
+        let failed = SubmitOutcome {
+            success: false,
+            method_used: SubmitMode::Browser,
+            issue_number: None,
+            issue_url: None,
+            message: "Opened browser".into(),
+            copy_body_to_clipboard: Some("body".into()),
+        };
+        let entry = history_from_outcome("GekkeTovie/tonebox", "[Auto-Log] Playback", &failed);
+        assert!(!entry.success);
+        assert_eq!(entry.method, "Browser");
+        assert_eq!(entry.issue_number, None);
+        assert_eq!(entry.issue_url, None);
+    }
 }
 

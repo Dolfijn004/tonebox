@@ -294,3 +294,46 @@ fn percent_encode(input: &str) -> String {
     }
     out
 }
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn percent_encoding_escapes_reserved_and_non_ascii_bytes() {
+        assert_eq!(percent_encode("a b&c/d?é"), "a%20b%26c%2Fd%3F%C3%A9");
+    }
+
+    #[test]
+    fn browser_issue_url_encodes_fields() {
+        let issue = BuiltIssue {
+            title: "Crash & freeze?".into(),
+            body: "line one\nline two".into(),
+            labels: vec!["bug".into(), "auto-log".into()],
+            redaction_stats: RedactionStats::default(),
+            included_sections: 1,
+        };
+        let (url, truncated) = build_browser_issue_url("/GekkeTovie/tonebox/", &issue);
+        assert!(!truncated);
+        assert_eq!(
+            url,
+            "https://github.com/GekkeTovie/tonebox/issues/new?title=Crash%20%26%20freeze%3F&labels=bug%2Cauto-log&body=line%20one%0Aline%20two"
+        );
+    }
+
+    #[test]
+    fn browser_issue_url_truncates_long_bodies() {
+        let issue = BuiltIssue {
+            title: "Long log".into(),
+            body: "x".repeat(3_500),
+            labels: vec!["bug".into()],
+            redaction_stats: RedactionStats::default(),
+            included_sections: 1,
+        };
+        let (url, truncated) = build_browser_issue_url("GekkeTovie/tonebox", &issue);
+        assert!(truncated);
+        let body = url.split("&body=").nth(1).expect("body parameter");
+        assert!(body.contains("Full%20logs%20were%20copied%20to%20your%20clipboard"));
+        assert_eq!(body.matches('x').count(), 3_000);
+    }
+}
