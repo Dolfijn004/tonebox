@@ -1854,15 +1854,6 @@ impl TonApp {
             ui.menu_button(egui::RichText::new(format!("Extras{tail}")).font(bold(13.0)).color(if self.timers.busy() { self.c("accent") } else { sub }), |ui| {
                 self.extras_menu(ui);
             });
-            // The Logs button opens the runtime log file directly; the bug icon beside it opens the
-            // reporter for sending logs as a GitHub Issue.
-            let log_btn = ui.add(egui::Button::new(egui::RichText::new("Logs").font(bold(13.0)).color(sub)).fill(self.c("main-elevated")).corner_radius(14).min_size(vec2(30.0, 26.0)));
-            if log_btn.on_hover_text(format!("Open the log file: {}", crate::logger::log_path().display())).clicked() {
-                match crate::report::open_log() {
-                    Ok(()) => self.notify("Opening the log file"),
-                    Err(e) => self.notify(e),
-                }
-            }
             // The one way in to the reporter: the bug icon from Craft Anything's reporter.
             let bug_resp = icon_button(ui, Icon::Bug, 32.0, 0.58, if self.route == Route::Report { self.c("accent") } else { sub }, text, true)
                 .on_hover_text("Send logs as a GitHub Issue");
@@ -1872,6 +1863,15 @@ impl TonApp {
             // One way in to the settings: "Make it yours". Its rows open the Spicetify themes, the
             // Extensions page and Spotify's own window, so no button of its own is needed here.
             panel::toggle_button(self, ui);
+            // The Logs button opens the runtime log file directly. It sits on its own near the
+            // connection status, apart from the bug icon that opens the reporter.
+            let log_btn = ui.add(egui::Button::new(egui::RichText::new("Logs").font(bold(13.0)).color(sub)).fill(self.c("main-elevated")).corner_radius(14).min_size(vec2(30.0, 26.0)));
+            if log_btn.on_hover_text(format!("Open the log file: {}", crate::logger::log_path().display())).clicked() {
+                match crate::report::open_log() {
+                    Ok(()) => self.notify("Opening the log file"),
+                    Err(e) => self.notify(e),
+                }
+            }
             if let Some(rel) = self.update_available.clone() {
                 let lbl = format!("Update v{}", rel.version);
                 let btn = egui::Button::new(egui::RichText::new(lbl).font(bold(12.0)).color(on(self.c("accent"))))
