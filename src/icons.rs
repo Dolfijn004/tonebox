@@ -223,14 +223,26 @@ pub fn paint(p: &Painter, rect: Rect, icon: Icon, color: Color32) {
             p.line_segment([r.lerp_inside(vec2(0.58, 0.15)), r.lerp_inside(vec2(0.42, 0.85))], s);
         }
         Icon::Mic => {
-            let cap = Rect::from_min_max(r.lerp_inside(vec2(0.4, 0.08)), r.lerp_inside(vec2(0.6, 0.52)));
-            p.rect_stroke(cap, w * 0.12, s, eframe::egui::StrokeKind::Middle);
-            p.line_segment([r.lerp_inside(vec2(0.24, 0.36)), r.lerp_inside(vec2(0.28, 0.5))], s);
-            p.line_segment([r.lerp_inside(vec2(0.28, 0.5)), r.lerp_inside(vec2(0.38, 0.62))], s);
-            p.line_segment([r.lerp_inside(vec2(0.76, 0.36)), r.lerp_inside(vec2(0.72, 0.5))], s);
-            p.line_segment([r.lerp_inside(vec2(0.72, 0.5)), r.lerp_inside(vec2(0.62, 0.62))], s);
-            p.line_segment([r.lerp_inside(vec2(0.5, 0.62)), r.lerp_inside(vec2(0.5, 0.84))], s);
-            p.line_segment([r.lerp_inside(vec2(0.34, 0.84)), r.lerp_inside(vec2(0.66, 0.84))], s);
+            // Same box and visual bounds as the other icons in the row, snapped to whole device pixels.
+            let ppp = p.pixels_per_point();
+            let side_px = (w * ppp).round().max(4.0);
+            let odd = (side_px as i32) % 2 == 1;
+            let snap = |v: f32| {
+                let px = v * ppp;
+                (if odd { px.floor() + 0.5 } else { px.round() }) / ppp
+            };
+            let rr = Rect::from_center_size(pos2(snap(r.center().x), snap(r.center().y)), Vec2::splat(side_px / ppp));
+            let half = (s.width * 0.5) / rr.width();
+            let (top, bottom) = (0.14 + half, 0.86 - half);
+            let cap = Rect::from_min_max(rr.lerp_inside(vec2(0.39, top)), rr.lerp_inside(vec2(0.61, 0.50)));
+            p.rect_stroke(cap, rr.width() * 0.12, s, eframe::egui::StrokeKind::Middle);
+            let cradle_c = rr.lerp_inside(vec2(0.5, 0.46));
+            let mut cradle = vec![rr.lerp_inside(vec2(0.25, 0.34)), rr.lerp_inside(vec2(0.25, 0.46))];
+            cradle.extend(arc(cradle_c, rr.width() * 0.25, PI, 0.0, 14));
+            cradle.push(rr.lerp_inside(vec2(0.75, 0.34)));
+            p.add(Shape::line(cradle, s));
+            p.line_segment([rr.lerp_inside(vec2(0.5, 0.71)), rr.lerp_inside(vec2(0.5, bottom))], s);
+            p.line_segment([rr.lerp_inside(vec2(0.34, bottom)), rr.lerp_inside(vec2(0.66, bottom))], s);
         }
         Icon::Device => {
             // A screen with a speaker beside it.

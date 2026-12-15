@@ -172,7 +172,7 @@ impl TonApp {
             // an extension is on, or the account is Premium.
             ui.add_space((fit.extras_gap - fit.spacing).max(0.0));
             if lyrics_on {
-                let mic = icon_button(ui, Icon::Mic, 32.0, 0.58, if self.route == Route::Lyrics { self.c("accent") } else { sub }, text, true)
+                let mic = icon_button(ui, Icon::Mic, 32.0, 0.5, if self.route == Route::Lyrics { self.c("accent") } else { sub }, text, true)
                     .on_hover_text("Lyrics of the song that plays");
                 if mic.clicked() {
                     self.read_lyrics();
