@@ -1844,8 +1844,15 @@ impl TonApp {
                     }
                 });
             }
-            // Everything that runs on a clock, and the two extra windows, behind one small menu so
-            // the top bar stays as short as it is. A running timer shows its countdown here.
+            // The one way in to the reporter: the bug icon from Craft Anything's reporter.
+            let bug_resp = icon_button(ui, Icon::Bug, 32.0, 0.58, if self.route == Route::Report { self.c("accent") } else { sub }, text, true)
+                .on_hover_text("Send logs as a GitHub Issue");
+            if bug_resp.clicked() {
+                self.go(Route::Report);
+            }
+            // Extras sits next to Make it yours: both open the extra tools and settings. Everything
+            // that runs on a clock, and the two extra windows, stay in the same menu; a running timer
+            // shows its countdown here.
             let stamp = Instant::now();
             let tail = match (self.timers.sleep_left(stamp), self.timers.remind_left(stamp)) {
                 (Some(d), _) | (None, Some(d)) => format!(" · {}", crate::timers::clock(d)),
@@ -1854,12 +1861,6 @@ impl TonApp {
             ui.menu_button(egui::RichText::new(format!("Extras{tail}")).font(bold(13.0)).color(if self.timers.busy() { self.c("accent") } else { sub }), |ui| {
                 self.extras_menu(ui);
             });
-            // The one way in to the reporter: the bug icon from Craft Anything's reporter.
-            let bug_resp = icon_button(ui, Icon::Bug, 32.0, 0.58, if self.route == Route::Report { self.c("accent") } else { sub }, text, true)
-                .on_hover_text("Send logs as a GitHub Issue");
-            if bug_resp.clicked() {
-                self.go(Route::Report);
-            }
             // One way in to the settings: "Make it yours". Its rows open the Spicetify themes, the
             // Extensions page and Spotify's own window, so no button of its own is needed here.
             panel::toggle_button(self, ui);
