@@ -1324,7 +1324,7 @@ impl TonApp {
                     match r {
                         Ok(_) => {
                             crate::logger::info(&format!("devices: Spotify accepted the transfer to {name}"));
-                            self.devices_msg = Some((format!("Verbonden met {name}."), true));
+                            self.devices_msg = Some((format!("Connected to {name}."), true));
                         }
                         Err(e) => {
                             // Spotify's own words, not a generic "failed".

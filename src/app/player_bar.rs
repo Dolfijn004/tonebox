@@ -427,7 +427,7 @@ impl TonApp {
             if self.devices_busy.is_none() {
                 let active = matches!(&self.devices, Some(Ok(d)) if d.devices.iter().any(|x| x.id == id && x.active));
                 if active {
-                    self.devices_msg = Some((format!("Spotify speelt hier al: {name}."), true));
+                    self.devices_msg = Some((format!("Spotify is already playing on {name}."), true));
                 } else {
                     self.devices_busy = Some((id.clone(), name));
                     self.devices_msg = None;
