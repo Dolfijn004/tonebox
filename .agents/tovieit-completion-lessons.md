@@ -17,3 +17,9 @@
 - **Trigger:** a request says a button must come back or be visible (the Logs button, device and song buttons), while `main` already has a similar button (the bug icon opens the reporter; a device button sits next to Lyrics).
 - **Next time:** check the button's history with `git log -S` and read the old bar before editing, then ask one concrete question with the current spots. That changed the plan here: keep the bug icon and add a text **Logs** button beside it, and add a second device button on the right of the player bar while keeping the one next to Lyrics.
 - **Check:** `git show c67e2d1^:src/app.rs` gave the old right-hand order; `cargo test --quiet` 145 passed after each commit (`62ac60a`, `8b2dbcc`, `bd02daf`). The new buttons were not checked live in the app.
+
+## 2026-12-15 — Tonebox player bar: anchor the button and pixel-snap thin icons
+
+- **Trigger:** a player-bar button must sit on the scrubber midpoint, or a tiny filled icon looks uneven at a theme zoom (here 0.9 made the pause bars 2 px and 3 px wide).
+- **Next time:** anchor the single button's rect on the reference (`center.center().x`) and build the left and right button groups around it, not the whole controls row; keep a pure fit test at narrow widths. For icons made of thin rects, snap the bars to whole device pixels with `Painter::pixels_per_point()` and use zero corner radius.
+- **Check:** `cargo test --quiet` 146 passed after each commit (`8081991`, `1fa1010`); screenshots at 1792 px and 800 px show the play button over the scrubber midpoint. The fixed pause glyph was verified by geometry and the existing pixel inspection, not a live playing screenshot.
