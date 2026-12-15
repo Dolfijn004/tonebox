@@ -481,3 +481,37 @@ fn linux_font_in(dir: &Path, guess: &str, depth: u32) -> Option<PathBuf> {
     }
     dirs.iter().find_map(|d| linux_font_in(d, guess, depth + 1))
 }
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn css_colours_parse_hex_and_rgb_forms() {
+        let orange = Color32::from_rgb(255, 128, 0);
+        assert_eq!(parse_css_color("#ff8000"), Some(orange));
+        assert_eq!(parse_css_color("#f80"), Some(Color32::from_rgb(255, 136, 0)));
+        assert_eq!(parse_css_color("#ff800080"), Some(Color32::from_rgba_unmultiplied(255, 128, 0, 128)));
+        assert_eq!(parse_css_color("rgb(255, 128, 0)"), Some(orange));
+        assert_eq!(parse_css_color("rgb(255 128 0) !important"), Some(orange));
+        assert_eq!(parse_css_color("rgba(255, 128, 0, 0.5)"), Some(Color32::from_rgba_unmultiplied(255, 128, 0, 127)));
+        assert_eq!(parse_css_color("rgba(255, 128, 0, 1)"), Some(Color32::from_rgba_unmultiplied(255, 128, 0, 255)));
+        assert_eq!(parse_css_color("not-a-colour"), None);
+    }
+
+    #[test]
+    fn read_ini_reads_sections_values_and_comments() {
+        let path = std::env::temp_dir().join(format!("tonebox-read-ini-{}.ini", std::process::id()));
+        std::fs::write(
+            &path,
+            "; comment line\n[AdditionalOptions]\nextensions = foo.js ; inline comment\nbare-key\n# other comment\n[Other]\nkey = value with spaces\n",
+        )
+        .expect("write temp ini");
+        let ini = read_ini(&path);
+        let _ = std::fs::remove_file(&path);
+        assert_eq!(ini["AdditionalOptions"]["extensions"], "foo.js");
+        assert!(!ini["AdditionalOptions"].contains_key("bare-key"));
+        assert_eq!(ini["Other"]["key"], "value with spaces");
+        assert!(read_ini(Path::new("this-file-does-not-exist.ini")).is_empty());
+    }
+}
