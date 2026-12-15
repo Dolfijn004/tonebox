@@ -8,7 +8,7 @@ use eframe::egui::{
     TextEdit, Ui, vec2,
 };
 
-use crate::log_report::{
+use crate::report::{
     AuthStatus, BuiltIssue, DiagnosticsBundle, IssueCategory, RELAY_WORKER_TEMPLATE, ReportDraft,
     ReporterConfig, SectionStatus, Severity, SubmitMode, SubmitOutcome, build_issue,
     collect_diagnostics, detect_gh_auth, history_from_outcome, load_config, open_logs_folder,

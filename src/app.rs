@@ -414,8 +414,8 @@ pub struct TonApp {
     update_dialog_open: bool,
     update_download: Option<Arc<Mutex<updater::DownloadProgress>>>,
     update_setup_launched: bool,
-    /// The built-in log reporter: the one Logs button in the window (see report_ui.rs).
-    report: crate::report_ui::ReportState,
+    /// The built-in log reporter: the one Logs button in the window (see report/ui.rs).
+    report: crate::report::ReportState,
     /// What Spotify last said about the lyrics of the song that plays, if anything was asked.
     lyrics: Option<Result<crate::lyrics::Lyrics, String>>,
     /// The song that answer belongs to, so a new song asks again.
@@ -626,7 +626,7 @@ impl TonApp {
             update_dialog_open: false,
             update_download: None,
             update_setup_launched: false,
-            report: crate::report_ui::ReportState::new(),
+            report: crate::report::ReportState::new(),
             lyrics: None,
             lyrics_for: String::new(),
             lyrics_main: crate::lyrics_view::Scroll::new(),
