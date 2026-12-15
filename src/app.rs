@@ -55,14 +55,12 @@ const LIVE_LIST_S: u64 = 20;
 /// The fastest the window redraws for a playing song's clock and progress bar (ms).
 const PLAYBACK_REPAINT_MIN_MS: f64 = 250.0;
 pub const PANEL_GAP: f32 = 8.0;
-pub const PANEL_RADIUS: u8 = 8;
 /// Its own title bar, because the OS one is off: the window looks like the app.
 pub const TITLE_HEIGHT: f32 = 34.0;
 pub const NAV_HEIGHT: f32 = 64.0;
 pub const NOW_PLAYING_BAR_HEIGHT: f32 = 72.0;
 pub const LEFT_DEFAULT: f32 = 420.0;
 pub const RIGHT_DEFAULT: f32 = 400.0;
-pub const ROW_HEIGHT: f32 = 56.0;
 pub const INDEX_COL: f32 = 36.0;
 pub const SEEK_STEP_MS: f64 = 5000.0;
 pub const VOLUME_STEP: f64 = 0.1;
