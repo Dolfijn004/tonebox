@@ -1,0 +1,487 @@
+use super::*;
+
+impl TonApp {
+    // ------------------------------------------------------------- player bar
+    pub(super) fn player_bar(&mut self, ui: &mut Ui) {
+        let rect = ui.max_rect();
+        let text = self.c("text");
+        let sub = self.c("subtext");
+        // The two small lines sit at the bottom edge, where a theme zoom of 0.9 drew 12 pt as 10.8
+        // px between two pixel rows: thin and washed out. Whole device pixels, one step lighter.
+        let ppp = ui.ctx().pixels_per_point();
+        let faint = mix(text, sub, 0.35);
+        let enabled = self.conn == Conn::Connected && self.have_state;
+        let st = self.state.clone();
+        let left_w = (rect.width() * 0.3).min(380.0);
+        // Left: cover, title, artists, like.
+        let left = Rect::from_min_size(rect.min + vec2(8.0, 0.0), vec2(left_w, rect.height()));
+        let img = Rect::from_min_size(pos2(left.left(), left.center().y - 28.0), Vec2::splat(56.0));
+        let p = ui.painter().clone();
+        if self.have_state {
+            if st.ad {
+                p.rect_filled(img, 4.0, self.c("card"));
+                p.text(img.center(), Align2::CENTER_CENTER, "AD", bold(13.0), sub);
+            } else {
+                self.cov(&p, img, &st.img, 4.0, false);
+            }
+            let tx = img.right() + 14.0;
+            let tw = left.right() - tx - 44.0;
+            let title = if st.ad { "Advertisement".to_string() } else { st.name.clone() };
+            let tr = text_clip(&p, pos2(tx, left.center().y - 1.0), Align2::LEFT_BOTTOM, &title, regular(14.0), text, tw);
+            // The cover and the title can be dragged onto a playlist, as in Spotify.
+            let playing = Track { uri: st.uri.clone(), name: st.name.clone(), artists: st.artists.clone(), ..Default::default() };
+            let cover_resp = ui.interact(img, ui.scope_id().with("np-cover"), if st.ad { Sense::hover() } else { Sense::click_and_drag() });
+            let title_resp = ui.interact(tr, ui.scope_id().with("np-title"), if st.ad { Sense::click() } else { Sense::click_and_drag() });
+            if !st.ad {
+                self.drag_song(&cover_resp, &playing);
+                self.drag_song(&title_resp, &playing);
+                if cover_resp.clicked() && !st.album.uri.is_empty() {
+                    self.go(Route::Open(st.album.uri.clone()));
+                }
+            }
+            if title_resp.on_hover_cursor(egui::CursorIcon::PointingHand).clicked() && !st.album.uri.is_empty() && !st.ad {
+                self.go(Route::Open(st.album.uri.clone()));
+            }
+            let line = if st.ad { "Spotify ad – plays in full".to_string() } else { artists_line(&st) };
+            let ar = text_clip(&p, pos2(tx, pixel_y(left.center().y + 3.0, ppp)), Align2::LEFT_TOP, &line, mono(crisp_size(13.0, ppp)), faint, tw);
+            if let Some(a) = st.artists.iter().find(|a| !a.uri.is_empty()) {
+                let r = ui.interact(ar, ui.scope_id().with("np-artist"), Sense::click());
+                if r.on_hover_cursor(egui::CursorIcon::PointingHand).clicked() && !st.ad {
+                    self.go(Route::Open(a.uri.clone()));
+                }
+            }
+            if !st.ad {
+                let hx = (tr.right().max(ar.right()) + 12.0).min(left.right() - 32.0);
+                let hr = Rect::from_center_size(pos2(hx + 14.0, left.center().y), Vec2::splat(28.0));
+                let resp = ui.interact(hr, ui.scope_id().with("np-heart"), Sense::click());
+                let col = if st.heart { self.c("accent") } else if resp.hovered() { text } else { sub };
+                if st.heart {
+                    p.circle_filled(hr.center(), 8.5, col);
+                    icons::paint(&p, Rect::from_center_size(hr.center(), Vec2::splat(11.0)), Icon::Check, on(col));
+                } else {
+                    p.circle_stroke(hr.center(), 8.0, Stroke::new(1.5, col));
+                    icons::paint(&p, Rect::from_center_size(hr.center(), Vec2::splat(9.0)), Icon::Plus, col);
+                }
+                if resp.on_hover_text(if st.heart { "Remove from Liked Songs" } else { "Save to Liked Songs" }).clicked() {
+                    self.control("heart", json!(null));
+                }
+            }
+        } else {
+            p.rect_filled(img, 4.0, self.c("card"));
+            text_clip(&p, pos2(img.right() + 14.0, left.center().y), Align2::LEFT_CENTER, "Nothing playing", regular(14.0), sub, left_w - 80.0);
+        }
+
+        // Centre: controls and progress.
+        let cw = (rect.width() * 0.4).clamp(320.0, 722.0);
+        let center = Rect::from_center_size(rect.center(), vec2(cw, rect.height()));
+        // Five transport buttons, then the lyrics and device buttons: 220 px of transport, a
+        // 14 px gap, and two 32 px buttons with 8 px between them.
+        let controls = Rect::from_center_size(pos2(center.center().x, center.top() + 24.0), vec2(306.0, 32.0));
+        ui.scope_builder(UiBuilder::new().max_rect(controls).layout(egui::Layout::left_to_right(egui::Align::Center)), |ui| {
+            ui.spacing_mut().item_spacing.x = 8.0;
+            let ad = st.ad;
+            let sh_col = if st.shuffle { self.c("accent") } else { sub };
+            let r = icon_button(ui, Icon::Shuffle, 32.0, 0.5, sh_col, if st.shuffle { self.c("accent-active") } else { text }, enabled && !ad);
+            if st.shuffle {
+                ui.painter().circle_filled(r.rect.center_bottom() + vec2(0.0, -2.0), 2.0, sh_col);
+            }
+            if r.on_hover_text(if st.shuffle { "Disable shuffle" } else { "Enable shuffle" }).clicked() {
+                self.control("shuffle", json!(null));
+            }
+            if icon_button(ui, Icon::Prev, 32.0, 0.5, sub, text, enabled && st.can_prev && !ad).on_hover_text("Previous").clicked() {
+                self.control("prev", json!(null));
+            }
+            let (pr, presp) = ui.allocate_exact_size(Vec2::splat(32.0), if enabled { Sense::click() } else { Sense::hover() });
+            let fill = if presp.hovered() { mix(text, Color32::WHITE, 0.3) } else { text };
+            ui.painter().circle_filled(pr.center(), if presp.hovered() { 16.5 } else { 16.0 }, if enabled { fill } else { with_alpha(text, 0.4) });
+            icons::paint(ui.painter(), Rect::from_center_size(pr.center() + vec2(if st.playing { 0.0 } else { 1.0 }, 0.0), Vec2::splat(14.0)), if st.playing { Icon::Pause } else { Icon::Play }, on(text));
+            if presp.on_hover_text(if st.playing { "Pause" } else { "Play" }).clicked() {
+                self.state.playing = !self.state.playing;
+                self.state.pos = self.progress_ms();
+                self.state_at = Instant::now();
+                self.control("toggle", json!(null));
+            }
+            if icon_button(ui, Icon::Next, 32.0, 0.5, sub, text, enabled && st.can_next && !ad).on_hover_text("Next").clicked() {
+                self.control("next", json!(null));
+            }
+            let rep_col = if st.repeat > 0 { self.c("accent") } else { sub };
+            let r = icon_button(ui, if st.repeat == 2 { Icon::RepeatOne } else { Icon::Repeat }, 32.0, 0.5, rep_col, text, enabled && !ad);
+            if st.repeat > 0 {
+                ui.painter().circle_filled(r.rect.center_bottom() + vec2(0.0, -2.0), 2.0, rep_col);
+            }
+            if r.on_hover_text(match st.repeat { 0 => "Enable repeat", 1 => "Enable repeat one", _ => "Disable repeat" }).clicked() {
+                self.control("repeat", json!(null));
+            }
+
+            // Lyrics and devices sit right after the transport buttons, in the same row, so they are
+            // in view next to the play controls instead of at the far right of the bar. The lyrics
+            // button only exists while Spotify can show lyrics: an extension is on, or the account
+            // is Premium.
+            ui.add_space(6.0);
+            if crate::lyrics::visible(crate::lyrics::extension_on(&self.setup), self.info.as_ref().is_some_and(|i| crate::lyrics::premium(&i.product))) {
+                let mic = icon_button(ui, Icon::Mic, 32.0, 0.58, if self.route == Route::Lyrics { self.c("accent") } else { sub }, text, true)
+                    .on_hover_text("Lyrics of the song that plays");
+                if mic.clicked() {
+                    self.read_lyrics();
+                }
+            }
+            let dev_on = self.devices_open;
+            let dev = icon_button(ui, Icon::Device, 32.0, 0.58, if dev_on { self.c("accent") } else { sub }, text, true)
+                .on_hover_text("Connect to a device");
+            if dev.clicked() {
+                self.devices_open = !self.devices_open;
+                if self.devices_open {
+                    self.devices = None;
+                    self.devices_msg = None;
+                    self.devices_at = Instant::now() - Duration::from_secs(10);
+                    self.bridge.send(Cmd::Devices);
+                }
+            }
+            self.devices_btn = Some(dev.rect);
+        });
+        let prog_y = center.top() + 54.0;
+        let pos = self.progress_ms();
+        let shown = self.seek_drag.map(|f| f as f64 * st.dur).unwrap_or(pos);
+        let p = ui.painter().clone();
+        p.text(pos2(center.left() + 36.0, pixel_y(prog_y, ppp)), Align2::RIGHT_CENTER, fmt_ms(shown), mono(crisp_size(13.0, ppp)), faint);
+        p.text(pos2(center.right() - 36.0, pixel_y(prog_y, ppp)), Align2::LEFT_CENTER, fmt_ms(st.dur), mono(crisp_size(13.0, ppp)), faint);
+        let bar_rect = Rect::from_center_size(pos2(center.center().x, prog_y), vec2(cw - 96.0, 16.0));
+        self.bar_width = bar_rect.width();
+        ui.scope_builder(UiBuilder::new().max_rect(bar_rect), |ui| {
+            let frac = if st.dur > 0.0 { (shown / st.dur) as f32 } else { 0.0 };
+            let (resp, f) = slider_bar(ui, bar_rect.width(), frac, with_alpha(sub, 0.3), text, self.c("accent"), text, enabled && st.can_seek && !st.ad);
+            if let Some(f) = f {
+                self.seek_drag = Some(f);
+            }
+            if resp.drag_stopped() || resp.clicked() {
+                if let Some(f) = self.seek_drag.take() {
+                    let ms = f as f64 * st.dur;
+                    self.state.pos = ms;
+                    self.state_at = Instant::now();
+                    self.control("seek", json!(ms as i64));
+                }
+            }
+        });
+
+        // The A–B loop on the progress line: the part that repeats, in the accent colour.
+        if let Some((a, b)) = self.ab.fractions(st.dur) {
+            let p = ui.painter();
+            let l = bar_rect.left() + bar_rect.width() * a;
+            let r = (bar_rect.left() + bar_rect.width() * b).max(l + 2.0);
+            let mark = Rect::from_min_max(pos2(l, bar_rect.center().y - 5.0), pos2(r, bar_rect.center().y + 5.0));
+            p.rect_filled(mark, 2.0, with_alpha(self.c("accent"), 0.3));
+            for x in [l, r] {
+                p.line_segment([pos2(x, bar_rect.center().y - 7.0), pos2(x, bar_rect.center().y + 7.0)], Stroke::new(2.0, self.c("accent")));
+            }
+        }
+
+        // Right: now playing view, queue, volume. The lyrics and device buttons are in the middle
+        // row with the transport buttons, so nothing that a person needs every day sits out here.
+        let right = Rect::from_min_max(pos2(rect.right() - 336.0, rect.top()), pos2(rect.right() - 8.0, rect.bottom()));
+        ui.scope_builder(UiBuilder::new().max_rect(right).layout(egui::Layout::right_to_left(egui::Align::Center)), |ui| {
+            ui.spacing_mut().item_spacing.x = 4.0;
+            // Full App Display: the button sits at the far right, right of the volume bar, and it
+            // exists only while its extension is on.
+            if fullscreen::icon_visible(&self.setup) {
+                let open = self.fullscreen_open;
+                let r = icon_button(ui, if open { Icon::Collapse } else { Icon::Expand }, 32.0, 0.5, if open { self.c("accent") } else { sub }, text, true);
+                if r.on_hover_text(if open { "Leave the full screen (Escape)" } else { "Full screen" }).clicked() {
+                    self.fullscreen_open = !open;
+                    crate::logger::info(if open { "full screen: closed" } else { "full screen: opened" });
+                }
+            }
+            let vol = self.vol_drag.map(|(v, _)| v as f64).unwrap_or(st.vol);
+            let (resp, f) = slider_bar(ui, 93.0, vol as f32, with_alpha(sub, 0.3), text, self.c("accent"), text, enabled);
+            // Scrolling over the volume bar (or its speaker button) turns it up or down.
+            let wheel_zone = resp.rect.expand2(vec2(40.0, 12.0));
+            if enabled && self.vol_drag.is_none() && ui.rect_contains_pointer(wheel_zone) {
+                // Mouse-wheel notches (lines), or a touchpad's points, upward = louder.
+                let dy: f32 = ui.ctx().input(|i| i.raw.events.iter().map(|e| match e {
+                    egui::Event::MouseWheel { unit, delta, .. } => match unit {
+                        egui::MouseWheelUnit::Line => delta.y,
+                        egui::MouseWheelUnit::Point => delta.y / 50.0,
+                        egui::MouseWheelUnit::Page => delta.y * 3.0,
+                    },
+                    _ => 0.0,
+                }).sum());
+                if dy != 0.0 {
+                    let step = dy.clamp(-3.0, 3.0) * VOLUME_WHEEL_STEP;
+                    let v = (self.state.vol + step as f64).clamp(0.0, 1.0);
+                    self.state.vol = v;
+                    self.state_at = Instant::now();
+                    self.control("volume", json!(v));
+                }
+            }
+            if let Some(f) = f {
+                let send = self.vol_drag.is_none_or(|(_, t)| t.elapsed() > Duration::from_millis(100));
+                if send {
+                    self.control("volume", json!(f));
+                    self.vol_drag = Some((f, Instant::now()));
+                } else if let Some(v) = self.vol_drag.as_mut() {
+                    v.0 = f;
+                }
+            }
+            if resp.drag_stopped() || resp.clicked() {
+                if let Some((v, _)) = self.vol_drag.take() {
+                    self.state.vol = v as f64;
+                    self.state_at = Instant::now();
+                    self.control("volume", json!(v));
+                }
+            }
+            let level = if vol <= 0.0 { 0 } else if vol < 0.34 { 1 } else if vol < 0.67 { 2 } else { 3 };
+            if icon_button(ui, Icon::Volume(level), 32.0, 0.5, sub, text, enabled).on_hover_text(if level == 0 { "Unmute" } else { "Mute" }).clicked() {
+                let v = if vol > 0.0 { 0.0 } else { 0.5 };
+                self.state.vol = v;
+                self.control("volume", json!(v));
+            }
+            let q_on = self.settings.show_npv && self.right_mode == RightMode::Queue;
+            let r = icon_button(ui, Icon::Queue, 32.0, 0.5, if q_on { self.c("accent") } else { sub }, text, true);
+            if r.on_hover_text("Queue").clicked() {
+                if q_on {
+                    self.settings.show_npv = false;
+                } else {
+                    self.settings.show_npv = true;
+                    self.right_mode = RightMode::Queue;
+                }
+                self.save_settings();
+            }
+            let n_on = self.settings.show_npv && self.right_mode == RightMode::NowPlaying;
+            let r = icon_button(ui, Icon::NowPlaying, 32.0, 0.5, if n_on { self.c("accent") } else { sub }, text, true);
+            if r.on_hover_text("Now playing view").clicked() {
+                if n_on {
+                    self.settings.show_npv = false;
+                } else {
+                    self.settings.show_npv = true;
+                    self.right_mode = RightMode::NowPlaying;
+                }
+                self.save_settings();
+            }
+        });
+    }
+
+    /// The screen-filling view of the song that plays (see fullscreen.rs). It closes on Escape, on
+    /// its own close button, and on a second click on the button in the player bar.
+    pub(super) fn fullscreen_view(&mut self, ctx: &egui::Context, rect: Rect) {
+        if !fullscreen::view_open(self.fullscreen_open, fullscreen::extension_on(&self.setup)) {
+            return;
+        }
+        let pos = self.progress_ms();
+        // The colours the backdrop is made of come from the cover that plays, so a new song brings
+        // its own colours without a restart. Until the cover is decoded, the theme's own colours
+        // take its place.
+        let img = self.state.img.clone();
+        let tint = self.images.tint(&img).unwrap_or_else(|| [self.pal.get("accent"), self.pal.get("card"), self.pal.get("main")]);
+        let t = ctx.input(|i| i.time) as f32;
+        let mut actions: Vec<fullscreen::Action> = Vec::new();
+        egui::Area::new(egui::Id::new("tonebox-fullscreen"))
+            .order(egui::Order::Foreground)
+            .fixed_pos(rect.min)
+            .show(ctx, |ui| {
+                ui.set_min_size(rect.size());
+                actions = fullscreen::body(ui, rect, &self.state, pos, &mut self.images, &self.pal, tint, t);
+            });
+        // The backdrop drifts, so the view keeps drawing while it is open. 25 frames a second is
+        // smooth for a slow wash and costs far less than the screen's own rate.
+        ctx.request_repaint_after(Duration::from_millis(fullscreen::REPAINT_MS));
+        for a in actions {
+            match a {
+                fullscreen::Action::Toggle => self.control("toggle", json!(null)),
+                fullscreen::Action::Next => self.control("next", json!(null)),
+                fullscreen::Action::Prev => self.control("prev", json!(null)),
+                fullscreen::Action::Heart => self.control("heart", json!(null)),
+                fullscreen::Action::Seek(f) => {
+                    let ms = f * self.state.dur;
+                    self.state.pos = ms;
+                    self.state_at = Instant::now();
+                    self.control("seek", json!(ms as i64));
+                }
+                fullscreen::Action::Close => {
+                    self.fullscreen_open = false;
+                    crate::logger::info("full screen: closed");
+                }
+            }
+        }
+    }
+
+    /// Spotify's "Connect to a device" list, above the device button in the player bar.
+    pub(super) fn device_panel(&mut self, ctx: &egui::Context) {
+        if !self.devices_open {
+            return;
+        }
+        let Some(btn) = self.devices_btn else {
+            self.devices_open = false;
+            return;
+        };
+        // A fresh list every five seconds while it is open, and never during a transfer.
+        if self.devices_at.elapsed() >= Duration::from_secs(5) && self.devices_busy.is_none() {
+            self.devices_at = Instant::now();
+            self.bridge.send(Cmd::Devices);
+        }
+        ctx.request_repaint_after(Duration::from_millis(500));
+
+        let text = self.c("text");
+        let sub = self.c("subtext");
+        let card = self.c("main-elevated");
+        let accent = self.c("accent");
+        let err = self.c("notification-error");
+        let hover = self.c("highlight-elevated");
+        let green = Color32::from_rgb(30, 215, 96);
+        let w = 340.0;
+
+        let rows = match &self.devices {
+            Some(Ok(d)) => d.devices.len().max(1),
+            _ => 1,
+        };
+        let h = 52.0 + 2.0 * 24.0 + rows as f32 * 46.0 + if self.devices_msg.is_some() { 40.0 } else { 0.0 };
+        let screen = ctx.content_rect();
+        let x = (btn.right() - w).clamp(screen.left() + 8.0, (screen.right() - w - 8.0).max(screen.left() + 8.0));
+        let y = (btn.top() - 10.0 - h).max(screen.top() + 8.0);
+
+        let mut pick: Option<(String, String)> = None;
+        let mut close = false;
+        let area = egui::Area::new(egui::Id::unique("tonebox-devices"))
+            .order(egui::Order::Foreground)
+            .fixed_pos(pos2(x, y))
+            .show(ctx, |ui| {
+                Frame::new()
+                    .fill(card)
+                    .corner_radius(10)
+                    .inner_margin(Margin::same(10))
+                    .stroke(Stroke::new(1.0, with_alpha(sub, 0.18)))
+                    .show(ui, |ui| {
+                        ui.set_width(w - 20.0);
+                        ui.label(egui::RichText::new("Connect").font(bold(16.0)).color(text));
+                        match &self.devices {
+                            None => {
+                                ui.add_space(10.0);
+                                ui.label(egui::RichText::new("Looking for devices…").font(regular(13.0)).color(sub));
+                                ui.add_space(10.0);
+                            }
+                            Some(Err(e)) => {
+                                ui.add_space(10.0);
+                                ui.add(egui::Label::new(egui::RichText::new(e).font(regular(13.0)).color(err)).wrap());
+                                ui.add_space(10.0);
+                            }
+                            Some(Ok(d)) if d.devices.is_empty() => {
+                                ui.add_space(10.0);
+                                ui.add(egui::Label::new(egui::RichText::new("No devices found. Make sure Spotify plays somewhere and try again.").font(regular(13.0)).color(sub)).wrap());
+                                ui.add_space(10.0);
+                            }
+                            Some(Ok(d)) => {
+                                let here: Vec<&Device> = d.devices.iter().filter(|x| x.local_net || x.local || x.zeroconf).collect();
+                                let elsewhere: Vec<&Device> = d.devices.iter().filter(|x| !(x.local_net || x.local || x.zeroconf)).collect();
+                                if !here.is_empty() {
+                                    device_group(ui, "On this network", sub);
+                                    for dev in here {
+                                        let busy = self.devices_busy.as_ref().is_some_and(|(id, _)| *id == dev.id);
+                                        if device_row(ui, dev, text, sub, hover, green, accent, busy, self.devices_busy.is_none()) {
+                                            pick = Some((dev.id.clone(), dev.name.clone()));
+                                        }
+                                    }
+                                }
+                                if !elsewhere.is_empty() {
+                                    device_group(ui, "On other networks", sub);
+                                    for dev in elsewhere {
+                                        let busy = self.devices_busy.as_ref().is_some_and(|(id, _)| *id == dev.id);
+                                        if device_row(ui, dev, text, sub, hover, green, accent, busy, self.devices_busy.is_none()) {
+                                            pick = Some((dev.id.clone(), dev.name.clone()));
+                                        }
+                                    }
+                                }
+                            }
+                        }
+                        if let Some((m, ok)) = &self.devices_msg {
+                            ui.add_space(8.0);
+                            ui.add(egui::Label::new(egui::RichText::new(m).font(regular(12.0)).color(if *ok { green } else { err })).wrap());
+                        }
+                    });
+            });
+        let rect = area.response.rect;
+        if ctx.input(|i| i.key_pressed(Key::Escape)) {
+            close = true;
+        }
+        if ctx.input(|i| i.pointer.any_pressed()) {
+            if let Some(p) = ctx.input(|i| i.pointer.interact_pos()) {
+                if !rect.contains(p) && !btn.contains(p) {
+                    close = true;
+                }
+            }
+        }
+        if let Some((id, name)) = pick {
+            if self.devices_busy.is_none() {
+                let active = matches!(&self.devices, Some(Ok(d)) if d.devices.iter().any(|x| x.id == id && x.active));
+                if active {
+                    self.devices_msg = Some((format!("Spotify speelt hier al: {name}."), true));
+                } else {
+                    self.devices_busy = Some((id.clone(), name));
+                    self.devices_msg = None;
+                    self.bridge.send(Cmd::Transfer(id));
+                }
+            }
+        }
+        if close {
+            self.devices_open = false;
+        }
+    }
+
+}
+
+/// The icon for a device type, as Spotify names them.
+pub(super) fn device_icon(kind: &str) -> Icon {
+    match kind {
+        "computer" => Icon::Computer,
+        "smartphone" | "tablet" => Icon::Phone,
+        "tv" | "castvideo" => Icon::Tv,
+        _ => Icon::Speaker,
+    }
+}
+
+/// The word under a device's name.
+pub(super) fn device_kind(kind: &str) -> &'static str {
+    match kind {
+        "computer" => "Computer",
+        "smartphone" => "Phone",
+        "tablet" => "Tablet",
+        "tv" | "castvideo" => "TV",
+        "speaker" | "castaudio" | "avr" => "Speaker",
+        "game_console" => "Console",
+        "automobile" => "Car",
+        _ => "Device",
+    }
+}
+
+pub(super) fn device_group(ui: &mut Ui, label: &str, sub: Color32) {
+    ui.add_space(8.0);
+    ui.label(egui::RichText::new(label).font(bold(11.0)).color(sub));
+    ui.add_space(2.0);
+}
+
+/// One row of the device list: icon, name, what it is, a Google Cast badge and a green mark on
+/// the device that plays now. Returns true when the row was clicked.
+pub(super) fn device_row(ui: &mut Ui, d: &Device, text: Color32, sub: Color32, hover: Color32, green: Color32, accent: Color32, busy: bool, settled: bool) -> bool {
+    let (rect, resp) = ui.allocate_exact_size(vec2(ui.available_width(), 44.0), Sense::click());
+    let p = ui.painter();
+    if resp.hovered() {
+        p.rect_filled(rect, 6.0, hover);
+    }
+    let ic = Rect::from_center_size(pos2(rect.left() + 16.0, rect.center().y), Vec2::splat(20.0));
+    icons::paint(p, ic, device_icon(&d.kind), if d.active { green } else { sub });
+    let x = rect.left() + 36.0;
+    let name_w = (rect.width() - 36.0 - 96.0).max(60.0);
+    text_clip(p, pos2(x, rect.center().y - 1.0), Align2::LEFT_BOTTOM, &d.name, regular(14.0), text, name_w);
+    let what = if d.model.is_empty() { device_kind(&d.kind).to_string() } else { format!("{} · {}", device_kind(&d.kind), d.model) };
+    text_clip(p, pos2(x, rect.center().y + 3.0), Align2::LEFT_TOP, &what, mono(11.0), sub, name_w);
+    if d.cast {
+        let g = p.layout_no_wrap("Google Cast".to_string(), bold(10.0), accent);
+        let br = Rect::from_min_size(pos2(rect.right() - g.size().x - 26.0, rect.center().y - g.size().y / 2.0 - 3.0), g.size() + vec2(12.0, 6.0));
+        p.rect_filled(br, 8.0, with_alpha(accent, 0.16));
+        p.galley(br.min + vec2(6.0, 3.0), g, accent);
+    }
+    if busy {
+        text_clip(p, pos2(rect.right() - 4.0, rect.center().y), Align2::RIGHT_CENTER, "…", regular(14.0), sub, 24.0);
+    } else if d.active && settled {
+        // While a transfer is on its way Spotify's own state still names the old device.
+        p.circle_filled(pos2(rect.right() - 10.0, rect.center().y), 5.0, green);
+    }
+    resp.on_hover_cursor(egui::CursorIcon::PointingHand).clicked()
+}
