@@ -36,3 +36,16 @@
 - **Wat er mis ging:** de oude Tonebox (pid 28888) draaide vanuit `target\release` en hield `tonebox.exe` vast; de build was niet kapot. De eerste build liep daardoor pas aan het einde van het linken vast. Een tweede build werd door de command-timeout tijdens het linken afgebroken.
 - **Volgende keer:** sluit vóór `cargo build --release` eerst de draaiende Tonebox uit `target\release` (eerst `CloseMainWindow`, anders `Stop-Process`), en start de nieuwe exe pas na de build. Draai lange release builds als achtergrondtaak en poll het logbestand, niet met een vaste wachttijd.
 - **Bewijs:** na sluiten van pid 28888 gaf `cargo build --release` exit 0 (3m27s), nieuwe `target/release/tonebox.exe` om 22:14; gestart als pid 2900, venster `Tonebox`, `Responding: True`; `cargo test` 146/146 groen.
+
+## 2026-12-16 — Tonebox extension audit: repeated Spicetify patch after `spicetify apply`
+
+- **Trigger:** a `spicetify apply` leaves Spotify's page blank with a duplicate declaration such as
+  `Identifier 'spicetifyApp0' has already been declared`.
+- **Next time:** inspect `%APPDATA%\Spotify\Apps\xpui\xpui-modules.js` (also
+  `xpui-snapshot.js` and `xpui.js`) for more than one `spicetifyAppN=` declaration; one declaration
+  plus references such as `<spicetifyApp0` is normal. A repeated patch is repaired safely with
+  `spicetify restore`, `backup`, then `apply` while Spotify is closed. Check the files after every
+  apply and keep a disk fault visible even when the old page still answers.
+- **Check:** `scan_duplicate_apps` / `patch_problems` tests in `src/spicetify.rs`; the live
+  `xpui-modules.js` on this PC has one `spicetifyApp0=` declaration; `cargo test --quiet` 150
+  passed, release build exit 0, new app running as pid 50792.
