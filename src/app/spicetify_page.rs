@@ -61,6 +61,34 @@ impl TonApp {
         self.run_cli_wait(extensions::repair_steps(), "Repairing Spicetify", Duration::from_secs(3), true);
     }
 
+    /// Checks Spotify's patched page after every `spicetify apply`. The known fault is a repeated
+    /// `spicetifyAppN=` declaration in xpui-modules.js: an apply on an already patched bundle adds
+    /// the same custom-app line twice and Spotify's page then fails with a duplicate-declaration
+    /// error. When that is found the window says so and offers the same repair as a broken engine;
+    /// a clean page is logged after an apply as evidence.
+    pub(super) fn check_spicetify_page(&mut self, applied: bool) {
+        if !self.setup.found {
+            return;
+        }
+        let problems = crate::spicetify::patch_problems(&self.setup.spotify_path);
+        if problems.is_empty() {
+            if applied {
+                crate::logger::info("spicetify apply check: Spotify's page patch is clean");
+            }
+            if self.engine_broken.as_deref().is_some_and(|r| r.starts_with("Spotify's page has a repeated Spicetify patch")) {
+                self.engine_broken = None;
+            }
+            return;
+        }
+        let why = format!(
+            "Spotify's page has a repeated Spicetify patch: {}. Spotify fails with a duplicate declaration and shows no player.",
+            problems.join("; ")
+        );
+        crate::logger::error(&format!("spicetify apply check: {why}"));
+        self.notify("Spotify's page is broken after spicetify apply. Press Repair Spicetify.");
+        self.engine_broken = Some(why);
+    }
+
     pub(super) fn connect_card(&mut self, ui: &mut Ui) {
         let text = self.c("text");
         let sub = self.c("subtext");
@@ -368,6 +396,8 @@ impl TonApp {
         let out = self.cli_out.clone();
         let busy = self.cli_busy.clone();
         let label = label.to_string();
+        let applied = args.iter().any(|a| a.iter().any(|s| s == "apply"));
+        self.cli_apply.store(applied, Ordering::SeqCst);
         self.notify(format!("{label}…"));
         std::thread::spawn(move || {
             if !wait.is_zero() {
@@ -461,6 +491,21 @@ impl TonApp {
             });
             ui.add_space(24.0);
             let inner_w = (ui.available_width() - pad * 2.0).max(300.0);
+            if let Some(why) = self.engine_broken.clone() {
+                ui.horizontal_wrapped(|ui| {
+                    ui.add_space(pad);
+                    ui.label(egui::RichText::new(format!("Spotify's page is broken: {why}")).font(regular(13.0)).color(self.c("notification-error")));
+                    let busy = self.cli_busy.load(Ordering::SeqCst);
+                    if pill(ui, if busy { "Repairing…" } else { "Repair Spicetify" }, self.c("button"), on(self.c("button")), None)
+                        .on_hover_text("Puts Spicetify's own files back, takes a fresh backup and patches Spotify once more. Spotify closes for a moment.")
+                        .clicked()
+                        && !busy
+                    {
+                        self.repair_engine();
+                    }
+                });
+                ui.add_space(12.0);
+            }
 
             // --- Tonebox's own themes: the picker at the top of this page.
             section(ui, pad, "Tonebox themes", "Ten colour schemes that ship with Tonebox. Each keeps the mood of a Spicetify theme, rebuilt on Tonebox's own colours. Your choice is saved.", text, sub);

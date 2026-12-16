@@ -62,7 +62,7 @@ public WebNowPlaying protocol and does not copy another adapter. It:
 
 Every Marketplace row, including an adblocker, offers **Install** from the link the Marketplace
 itself used. Tonebox does not carry that code and does not switch it on; the person presses the
-button, so the choice is theirs. Under the adblocker's summary a **Let op** line says that it is a
+button, so the choice is theirs. Under the adblocker's summary a **Careful** line says that it is a
 Spicetify Marketplace extension, not part of Tonebox, and that the person decides.
 
 Tonebox writes its adapter into `%APPDATA%\spicetify\Extensions`, the folder Spicetify reads first, so it

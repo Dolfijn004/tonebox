@@ -73,7 +73,7 @@ impl TonApp {
     }
 
     /// The Extensions page: every extension Tonebox knows, grouped by what it needs from the
-    /// person, with a Dutch summary, its real state and the one action that helps.
+    /// person, with an English summary, its real state and the one action that helps.
     pub(super) fn extensions_page(&mut self, ui: &mut Ui) {
         // A download that finished goes into Spicetify's list at once.
         let downloaded = self.ext_done.lock().unwrap().take();
@@ -142,6 +142,16 @@ impl TonApp {
                     .clicked()
                 {
                     self.run_cli(vec![extensions::apply_command()], "spicetify apply");
+                }
+                if self.engine_broken.is_some() {
+                    let busy = self.cli_busy.load(Ordering::SeqCst);
+                    if pill(ui, if busy { "Repairing…" } else { "Repair Spicetify" }, error, on(error), None)
+                        .on_hover_text("Spotify's page is broken after spicetify apply. Puts Spicetify's own files back, takes a fresh backup and patches Spotify once more. Spotify closes for a moment.")
+                        .clicked()
+                        && !busy
+                    {
+                        self.repair_engine();
+                    }
                 }
                 if pill(ui, "Show Spotify's engine window", Color32::TRANSPARENT, text, Some(sub)).on_hover_text("For settings that only exist inside Spotify.").clicked() {
                     self.show_engine();

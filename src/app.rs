@@ -362,6 +362,8 @@ pub struct TonApp {
     selected: Option<String>,
     cli_out: Arc<Mutex<Option<String>>>,
     cli_busy: Arc<AtomicBool>,
+    /// The last spicetify command included `apply`, so its result gets a page check.
+    cli_apply: Arc<AtomicBool>,
     confirm_apply: Option<String>,
     pub screenshot: Option<Screenshot>,
     /// --screenshot with TONEBOX_SHOT_POPOUT=WxH photographs the small lyrics window instead.
@@ -588,6 +590,7 @@ impl TonApp {
             selected: None,
             cli_out: Arc::new(Mutex::new(None)),
             cli_busy: Arc::new(AtomicBool::new(false)),
+            cli_apply: Arc::new(AtomicBool::new(false)),
             confirm_apply: None,
             screenshot: screenshot.map(|path| Screenshot { path, requested: false, done: Arc::new(AtomicBool::new(false)) }),
             shot_popout: false,
@@ -1265,6 +1268,13 @@ impl TonApp {
                     self.state = s;
                     self.state_at = Instant::now();
                     self.have_state = true;
+                    // A working player clears an earlier broken-engine notice. A repeated patch on
+                    // disk stays reported until a check or a repair says the files are clean:
+                    // the running page may still be the one from before `spicetify apply`.
+                    if self.engine_broken.is_some() && !self.engine_broken.as_deref().is_some_and(|r| r.starts_with("Spotify's page has a repeated Spicetify patch")) {
+                        self.engine_broken = None;
+                        crate::logger::info("engine: answering again");
+                    }
                 }
                 Evt::Library(l) => {
                     trace("live library");
@@ -1305,10 +1315,32 @@ impl TonApp {
                 Evt::Broken(r) => {
                     // The engine answers but its Spicetify part did not load, or it works again.
                     // Either way the window says it at once, with one button that repairs it.
-                    if let Some(why) = &r {
-                        crate::logger::error(&format!("engine is not answering: {why}"));
+                    match r {
+                        Some(why) => {
+                            crate::logger::error(&format!("engine is not answering: {why}"));
+                            let mut reason = why;
+                            // A broken page is often caused by a repeated custom-app patch from an
+                            // apply. Name the exact declarations on disk next to Spotify's words.
+                            if self.setup.found {
+                                let problems = crate::spicetify::patch_problems(&self.setup.spotify_path);
+                                if !problems.is_empty() {
+                                    let detail = problems.join("; ");
+                                    crate::logger::error(&format!("engine: Spotify's page has a repeated Spicetify patch: {detail}"));
+                                    if !reason.contains("repeated Spicetify patch") {
+                                        reason = format!("{reason} Spotify's page has a repeated Spicetify patch: {detail}.");
+                                    }
+                                }
+                            }
+                            self.engine_broken = Some(reason);
+                        }
+                        None => {
+                            // Keep a repeated patch on disk reported until the files are shown to
+                            // be clean again; the page can work from before the bad apply.
+                            if !self.engine_broken.as_deref().is_some_and(|r| r.starts_with("Spotify's page has a repeated Spicetify patch")) {
+                                self.engine_broken = None;
+                            }
+                        }
                     }
-                    self.engine_broken = r;
                 }
                 Evt::Devices(r) => {
                     if let Err(e) = &r {
@@ -1364,8 +1396,10 @@ impl TonApp {
         }
         let out = self.cli_out.lock().unwrap().take();
         if let Some(out) = out {
+            let applied = self.cli_apply.swap(false, Ordering::SeqCst);
             self.notify(out);
             self.reload_setup();
+            self.check_spicetify_page(applied);
             // After an update: the player was left closed on purpose; start it hidden.
             if std::mem::take(&mut self.start_after_apply) {
                 if engine::spotify_running() {

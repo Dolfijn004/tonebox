@@ -27,9 +27,9 @@ impl TonApp {
                 if !self.js_saved.trim().is_empty() {
                     self.js_saved.clear();
                     self.js_text.clear();
-                    if self.settings.custom_js {
-                        self.stop_script();
-                    }
+                    // Stop the script in the page whatever the switch says: a script that ran must
+                    // not keep its menu and buttons when its file is gone.
+                    self.stop_script();
                     crate::logger::info("custom.js is gone: the script was stopped");
                 }
             }
