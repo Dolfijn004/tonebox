@@ -475,6 +475,58 @@ pub fn change_steps(file: &str, add: bool) -> Vec<Vec<String>> {
     vec![config_command(file, add), apply_command()]
 }
 
+/// The arguments for one Spicetify step. `-n` (no restart) keeps Spicetify from starting Spotify
+/// itself: it would close the engine and start a visible Spotify without Tonebox's debugging port,
+/// next to the engine Tonebox starts again, leaving several Spotify processes behind.
+/// Quiet mode (`-q`) is never passed: it silences even Spicetify's fatal error, so a failed
+/// command used to end with an empty message.
+pub fn cli_args(step: &[String]) -> Vec<String> {
+    let mut args = vec!["-n".to_string()];
+    args.extend(step.iter().cloned());
+    args
+}
+
+/// Removes the terminal colour codes Spicetify (pterm) puts around its messages.
+fn strip_ansi(text: &str) -> String {
+    let mut out = String::with_capacity(text.len());
+    let mut chars = text.chars();
+    while let Some(c) = chars.next() {
+        if c == '\u{1b}' {
+            if chars.next() == Some('[') {
+                for next in chars.by_ref() {
+                    if ('@'..='~').contains(&next) {
+                        break;
+                    }
+                }
+            }
+            continue;
+        }
+        out.push(c);
+    }
+    out
+}
+
+/// The last non-empty line of Spicetify's output without colours or spinner updates.
+fn last_line(text: &str) -> Option<String> {
+    strip_ansi(text)
+        .split(['\r', '\n'])
+        .map(|line| line.split_whitespace().collect::<Vec<_>>().join(" "))
+        .filter(|line| !line.is_empty())
+        .last()
+}
+
+/// Why one Spicetify command failed, in one line: the last message it printed, or the exit status
+/// when it printed nothing. A failure is never reported as an empty text.
+pub fn cli_failure_reason(stdout: &str, stderr: &str, status: &str) -> String {
+    if let Some(line) = last_line(stderr).or_else(|| last_line(stdout)) {
+        return line;
+    }
+    if !status.trim().is_empty() {
+        return status.trim().to_string();
+    }
+    "Spicetify stopped without a message".to_string()
+}
+
 /// A plain file name inside the Extensions folder, nothing that walks out of it.
 fn safe_name(file: &str) -> bool {
     !file.is_empty() && file.ends_with(".js") && !file.contains('/') && !file.contains('\\') && !file.contains("..")
@@ -506,6 +558,40 @@ mod tests {
         assert_eq!(steps[0], vec!["restore".to_string()]);
         assert_eq!(steps[1], vec!["backup".to_string()]);
         assert_eq!(steps[2], vec!["apply".to_string()], "the patch comes last");
+    }
+
+    /// Every Spicetify step must stop Spicetify from restarting Spotify itself; otherwise a repair
+    /// starts a visible Spotify without the debugging port next to Tonebox's engine. Quiet mode
+    /// must not be passed either: it hides the failure message.
+    #[test]
+    fn spicetify_commands_never_restart_spotify_or_hide_errors() {
+        for step in repair_steps() {
+            let args = cli_args(&step);
+            assert_eq!(args.first().map(String::as_str), Some("-n"), "no-restart flag comes first");
+            assert!(!args.iter().any(|a| a == "-q"), "quiet mode silences the failure reason");
+            assert_eq!(args.last(), step.last());
+        }
+    }
+
+    /// The old repair ran `spicetify restore -q`: Spicetify exits 1 with both streams empty. The
+    /// reason must still say something instead of an empty line.
+    #[test]
+    fn a_spicetify_failure_with_no_output_still_says_something() {
+        let why = cli_failure_reason("", "", "exit code 1");
+        assert!(!why.trim().is_empty(), "an empty message must not be shown");
+        assert!(why.contains('1'), "the exit status is named: {why}");
+    }
+
+    /// Spicetify writes its errors with colours (and progress with carriage returns); the reason
+    /// is the readable last line, not the raw escape codes.
+    #[test]
+    fn a_spicetify_failure_strips_colour_and_spinner_updates() {
+        let stdout = "\u{1b}[41;30m\u{1b}[41;30m fatal \u{1b}[0m\u{1b}[0m Spotify version and backup version are mismatched.\n";
+        let why = cli_failure_reason(stdout, "", "exit code 1");
+        assert_eq!(why, "fatal Spotify version and backup version are mismatched.");
+        let stderr = "info Restoring Spotify\r- spinning\r/ spinning\n";
+        let why = cli_failure_reason("", stderr, "exit code 1");
+        assert_eq!(why, "/ spinning", "the last progress line is used without carriage returns");
     }
 
     fn setup(files: &[(&str, bool)]) -> SpicetifySetup {

@@ -429,7 +429,8 @@ fn close_spotify() {
     let _ = powershell(
         "Get-Process -Name Spotify -ErrorAction SilentlyContinue | ForEach-Object { $_.CloseMainWindow() | Out-Null }; \
          Start-Sleep -Milliseconds 1500; \
-         Get-Process -Name Spotify -ErrorAction SilentlyContinue | Stop-Process -Force -ErrorAction SilentlyContinue",
+         Get-Process -Name Spotify -ErrorAction SilentlyContinue | Stop-Process -Force -ErrorAction SilentlyContinue; \
+         for ($i = 0; $i -lt 30; $i++) { if (-not (Get-Process -Name Spotify -ErrorAction SilentlyContinue)) { break }; Start-Sleep -Milliseconds 150 }",
     );
 }
 

@@ -64,3 +64,22 @@
   dezelfde reeks (vers → favorieten + scroll → Discover Weekly → Liked Songs): oud 276,2 →
   368,7 MB (+92,5 MB), nieuw 201,3 → 217,2 MB (+15,9 MB); screenshots tonen volledige covers
   en geladen rijen na scrollen.
+
+## 2026-12-17 — Tonebox: Spicetify apply/repair after an update strands the engine
+
+- **Trigger:** after a Tonebox update the engine shows `Spotify is still starting` / `NoPage`, and
+  `Repair Spicetify` fails with an empty message (`spicetify restore failed:`), with several
+  `Spotify.exe` processes left next to each other and CDP 9222 unreachable.
+- **Cause:** (1) `boot_engine` started Spotify before the post-update `spicetify apply` finished, so
+  Spotify loaded a page Spicetify was rewriting. (2) Tonebox ran `spicetify restore/backup/apply`
+  without `-n`; Spicetify's CLI then restarts Spotify itself (visible, without Tonebox's debug
+  port), next to the engine Tonebox starts again. (3) Tonebox passed `-q`; Spicetify's quiet mode
+  sets `os.Stdout = nil`, discards the log and disables pterm, so even `utils.Fatal` exits 1 with
+  zero bytes on both streams. (4) `run_cli_wait` set `cli_out` without waking egui, so the result
+  waited for the next mouse move.
+- **Next time:** keep Spicetify runs closed-Spotify with `-n`, never `-q` when the error text is
+  needed (read the last ANSI-stripped line, fall back to the exit status), stop a repair chain at
+  its first failed step, wait until `Spotify.exe` is gone, and request a repaint while `cli_busy`.
+- **Check:** `cli_args`, `cli_failure_reason`, `update_apply_pending` tests; `cargo test` 154
+  passed, installer `cargo test` 6 passed, `cargo build --release` exit 0; PR #10 fixes issue #9.
+  The repaired flow was verified by code, local CLI behaviour and tests, not on a live updated PC.
