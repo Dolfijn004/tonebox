@@ -64,6 +64,9 @@ impl TonApp {
                     ui.spinner();
                 });
             }
+            // Only covers near the viewport are loaded: the sidebar used to request every library
+            // cover at once, including rows far below the fold.
+            let near = ui.clip_rect().expand2(vec2(0.0, 64.0 * 2.0));
             for c in rows {
                 let w = ui.available_width();
                 let (rect, resp) = ui.allocate_exact_size(vec2(w, 64.0), Sense::click());
@@ -95,7 +98,7 @@ impl TonApp {
                 let img = Rect::from_min_size(row.min + vec2(8.0, 8.0), Vec2::splat(48.0));
                 if c.kind == "collection" {
                     liked_cover(&p, img, self.c("accent"), self.c("button-active"));
-                } else {
+                } else if near.intersects(rect) {
                     self.cov(&p, img, &c.img, 4.0, c.kind == "artist");
                 }
                 let playing_here = !self.state.ctx.is_empty() && self.state.ctx == c.uri;

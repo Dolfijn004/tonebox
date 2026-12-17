@@ -181,8 +181,11 @@ impl TonApp {
             p.line_segment([pos2(row.left(), row.bottom()), pos2(row.right(), row.bottom())], Stroke::new(1.0, with_alpha(self.c("border-inactive"), 0.6)));
             ui.add_space(8.0);
         }
+        let row_h = self.shape().row;
+        // Only covers near the viewport are loaded: a long list used to request and upload every
+        // album cover at once, which cost hundreds of MB of driver memory for rows nobody saw.
+        let near = ui.clip_rect().expand2(vec2(0.0, row_h * 2.0));
         for (i, t) in tracks.iter().enumerate() {
-            let row_h = self.shape().row;
             let (r, resp) = ui.allocate_exact_size(vec2(ui.available_width(), row_h), Sense::click_and_drag());
             let row = Rect::from_min_size(pos2(r.left() + pad, r.top()), vec2(width, row_h));
             if !t.uri.is_empty() && t.uri.starts_with("spotify:") {
@@ -212,7 +215,9 @@ impl TonApp {
             let mut tx = row.left() + INDEX_COL + 16.0;
             if show_album && !t.img.is_empty() {
                 let img = Rect::from_min_size(pos2(tx, row.center().y - 20.0), Vec2::splat(40.0));
-                self.cov(&p, img, &t.img, 4.0, false);
+                if near.intersects(row) {
+                    self.cov(&p, img, &t.img, 4.0, false);
+                }
                 tx = img.right() + 12.0;
             }
             let tw = row.left() + INDEX_COL + 16.0 + title_w - tx;

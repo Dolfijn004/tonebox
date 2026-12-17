@@ -49,3 +49,18 @@
 - **Check:** `scan_duplicate_apps` / `patch_problems` tests in `src/spicetify.rs`; the live
   `xpui-modules.js` on this PC has one `spicetifyApp0=` declaration; `cargo test --quiet` 150
   passed, release build exit 0, new app running as pid 50792.
+
+## 2026-12-16 — Tonebox: hoge private commit door alle covers vooruit te laden
+
+- **Trigger:** Tonebox' private commit groeit met tientallen MB's na het openen van lange
+  playlists of een grote bibliotheek; op Windows is het grootste deel AMD-drivergeheugen voor
+  covertextures (ongeveer 0,6 MB per cover, mosaic-covers gebruiken vier textures).
+- **Next time:** laad covers alleen voor rijen dicht bij de viewport (`ui.clip_rect()` +
+  prefetch-marge) in zowel `track_table` als de zijbalk, en houd de LRU-cache hard begrensd
+  (`Images::sweep` direct na nieuwe covers, zonder wachttijd). Zet `KEEP_COVERS` niet onder het
+  aantal textures dat de Home-pagina zelf tegelijk gebruikt (mosaic-cards): 64 veroorzaakte
+  ontbrekende zijbalkstukjes, 120 houdt alles compleet.
+- **Check:** `cargo test --quiet` 150 passed, `cargo build --release` exit 0; live gemeten op
+  dezelfde reeks (vers → favorieten + scroll → Discover Weekly → Liked Songs): oud 276,2 →
+  368,7 MB (+92,5 MB), nieuw 201,3 → 217,2 MB (+15,9 MB); screenshots tonen volledige covers
+  en geladen rijen na scrollen.
