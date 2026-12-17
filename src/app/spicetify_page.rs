@@ -370,11 +370,11 @@ impl TonApp {
 
     /// The apply that follows an update: Spicetify must not start Spotify itself, because that
     /// window would appear on the person's screen. Tonebox starts the player hidden afterwards.
+    /// Spotify is closed first, because patching its files while it runs or starts leaves the
+    /// running page without Spicetify.
     pub(super) fn apply_after_update(&mut self) {
-        let mut apply = extensions::apply_command();
-        apply.insert(0, "-n".to_string());
         self.start_after_apply = true;
-        self.run_cli(vec![apply], "spicetify apply");
+        self.run_cli_wait(vec![extensions::apply_command()], "spicetify apply", Duration::ZERO, true);
     }
 
     pub(super) fn run_cli(&mut self, args: Vec<Vec<String>>, label: &str) {
@@ -403,18 +403,27 @@ impl TonApp {
             if !wait.is_zero() {
                 std::thread::sleep(wait);
             }
-            if close_engine {
-                // Spotify can come back by itself after a clean close; a repair needs it gone.
+            if close_engine && crate::engine::spotify_running() {
+                // Spotify can come back by itself after a clean close; a patch needs every process
+                // gone, or Spicetify fails on files that are still open.
                 crate::engine::stop_unconnected();
+                let t = Instant::now();
+                while crate::engine::spotify_running() && t.elapsed() < Duration::from_secs(5) {
+                    std::thread::sleep(Duration::from_millis(150));
+                }
+                if crate::engine::spotify_running() {
+                    crate::engine::stop_unconnected();
+                    std::thread::sleep(Duration::from_millis(400));
+                }
                 std::thread::sleep(Duration::from_millis(800));
             }
-            let mut log = String::new();
             let mut ok = true;
+            let mut failure = String::new();
             for a in args {
                 // The apply step is the one a person looks for in the log, so name it as it is.
                 let is_apply = a.iter().any(|s| s == "apply");
                 let mut c = std::process::Command::new(&cli);
-                c.args(&a).arg("-q");
+                c.args(extensions::cli_args(&a));
                 // No console window: the person sees the page, not a terminal.
                 #[cfg(windows)]
                 {
@@ -423,22 +432,23 @@ impl TonApp {
                 }
                 match c.output() {
                     Ok(o) => {
-                        ok &= o.status.success();
-                        let out = String::from_utf8_lossy(&o.stdout).to_string();
-                        let err = String::from_utf8_lossy(&o.stderr).to_string();
-                        let why = err.lines().rev().chain(out.lines().rev()).find(|l| !l.trim().is_empty()).map(|l| l.trim().to_string()).unwrap_or_default();
-                        if is_apply {
-                            if o.status.success() {
+                        if o.status.success() {
+                            if is_apply {
                                 crate::logger::info("spicetify apply: done");
-                            } else {
-                                crate::logger::error(&format!("spicetify apply failed: {why}"));
                             }
-                        } else if !o.status.success() {
+                            continue;
+                        }
+                        ok = false;
+                        let status_text = o.status.code().map(|c| format!("exit code {c}")).unwrap_or_else(|| o.status.to_string());
+                        let why = extensions::cli_failure_reason(&String::from_utf8_lossy(&o.stdout), &String::from_utf8_lossy(&o.stderr), &status_text);
+                        if is_apply {
+                            crate::logger::error(&format!("spicetify apply failed: {why}"));
+                        } else {
                             // The step before apply (the config line) has to fail with its reason too.
                             crate::logger::error(&format!("spicetify {} failed: {why}", a.join(" ")));
                         }
-                        log.push_str(&out);
-                        log.push_str(&err);
+                        failure = why;
+                        break;
                     }
                     Err(e) => {
                         ok = false;
@@ -447,12 +457,12 @@ impl TonApp {
                         } else {
                             crate::logger::error(&format!("spicetify {} failed: {e}", a.join(" ")));
                         }
-                        log.push_str(&e.to_string());
+                        failure = e.to_string();
+                        break;
                     }
                 }
             }
-            let last = log.lines().rev().find(|l| !l.trim().is_empty()).unwrap_or("").trim().to_string();
-            *out.lock().unwrap() = Some(if ok { format!("{label}: done") } else { format!("{label} failed: {last}") });
+            *out.lock().unwrap() = Some(if ok { format!("{label}: done") } else { format!("{label} failed: {failure}") });
             busy.store(false, Ordering::SeqCst);
         });
     }

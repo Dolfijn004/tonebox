@@ -206,8 +206,15 @@ pub fn hide_engine_setting() -> bool {
 }
 
 pub fn boot_engine() -> bool {
-    let settings: Settings = std::fs::read_to_string(settings_path()).ok().and_then(|t| serde_json::from_str(&t).ok()).unwrap_or_default();
+    let raw = std::fs::read_to_string(settings_path()).ok();
+    let settings: Settings = raw.as_deref().and_then(|t| serde_json::from_str(t).ok()).unwrap_or_default();
     if !settings.auto_start {
+        return false;
+    }
+    // An update still has to apply Spicetify first: starting Spotify now loads a page Spicetify is
+    // rewriting, which leaves the engine without Spicetify. Tonebox starts it once the apply ends.
+    if updater::update_apply_pending(raw.is_some(), &settings.last_version, updater::CURRENT_VERSION) {
+        trace("engine waits for Spicetify apply after update");
         return false;
     }
     let setup = SpicetifySetup::load();
@@ -1230,6 +1237,12 @@ impl TonApp {
     }
 
     fn pump(&mut self, ctx: &egui::Context) {
+        // A spicetify command runs on its own thread and reports back without waking the window;
+        // keep frames coming while it runs so its result (and the start after an apply) is handled
+        // at once instead of on the next mouse move.
+        if self.cli_busy.load(Ordering::SeqCst) {
+            ctx.request_repaint_after(Duration::from_millis(200));
+        }
         // The system setting for less animation can change while Tonebox runs.
         if self.less_motion_at.elapsed() >= Duration::from_secs(5) {
             self.less_motion_at = Instant::now();

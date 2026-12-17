@@ -168,6 +168,13 @@ pub fn due_for_a_check(last_unix: u64, now_unix: u64) -> bool {
     now_unix.saturating_sub(last_unix) >= CHECK_EVERY_SECS
 }
 
+/// Whether this start follows a Tonebox update that still has to re-apply Spicetify before
+/// Spotify's engine starts. Starting Spotify during that apply loads a page Spicetify is
+/// rewriting, which leaves the engine without Spicetify ("Spotify is still starting").
+pub fn update_apply_pending(settings_file_exists: bool, last_version: &str, current: &str) -> bool {
+    settings_file_exists && last_version != current
+}
+
 /// "12 minutes ago", for the line under the Check for updates button.
 pub fn how_long_ago(secs: u64) -> String {
     let minutes = secs / 60;
@@ -766,6 +773,17 @@ mod tests {
         assert!(!due_for_a_check(start, start));
         assert!(!due_for_a_check(start, start + CHECK_EVERY_SECS - 1));
         assert!(due_for_a_check(start, start + CHECK_EVERY_SECS));
+    }
+
+    #[test]
+    fn an_update_waits_for_spicetify_before_the_engine_starts() {
+        // The update from 0.1.16 to 0.1.30 that got stuck: the settings file names the old version.
+        assert!(update_apply_pending(true, "0.1.16", "0.1.30"));
+        // An older settings file without a version is an update too.
+        assert!(update_apply_pending(true, "", "0.1.30"));
+        // A normal start, or a first start with no settings file yet, starts at once.
+        assert!(!update_apply_pending(true, "0.1.30", "0.1.30"));
+        assert!(!update_apply_pending(false, "", "0.1.30"));
     }
 
     #[test]
