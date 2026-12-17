@@ -1,0 +1,387 @@
+use super::*;
+
+impl TonApp {
+    pub(super) fn collection_page(&mut self, ui: &mut Ui, uri: &str) {
+        let text = self.c("text");
+        let sub = self.c("subtext");
+        let data = match self.pages.get(uri) {
+            Some(PageData::Ready(c)) => c.clone(),
+            Some(PageData::Failed(e)) => {
+                let e = e.clone();
+                ui.add_space(40.0);
+                ui.vertical_centered(|ui| {
+                    ui.label(egui::RichText::new("Couldn't open this page").font(bold(20.0)));
+                    ui.label(egui::RichText::new(e).color(sub));
+                    if pill(ui, "Try again", self.c("button"), on(self.c("button")), None).clicked() {
+                        self.pages.insert(uri.to_string(), PageData::Loading);
+                        self.bridge.send(Cmd::Open(uri.to_string()));
+                    }
+                });
+                return;
+            }
+            _ => {
+                ui.add_space(60.0);
+                ui.vertical_centered(|ui| ui.spinner());
+                return;
+            }
+        };
+        let liked = uri == "spotify:collection:tracks";
+        let avg = data.img.split('|').next().and_then(|u| self.images.get(u)).map(|(_, c)| c);
+        let base = if liked { mix(self.c("accent"), Color32::from_rgb(80, 56, 160), 0.5) } else { avg.unwrap_or(self.c("card")) };
+        self.header_gradient(ui, base, 420.0);
+        egui::ScrollArea::vertical().id_salt(("page", uri)).auto_shrink([false, false]).show(ui, |ui| {
+            let pad = content_pad(ui.available_width());
+            let width = ui.available_width();
+            // Header: cover, type, big title, meta line.
+            let (hrect, _) = ui.allocate_exact_size(vec2(width, 280.0), Sense::hover());
+            let p = ui.painter().clone();
+            let cs = (hrect.height() - 48.0).min(232.0);
+            let img = Rect::from_min_size(pos2(hrect.left() + pad, hrect.bottom() - cs - 24.0), Vec2::splat(cs));
+            p.rect_filled(img.translate(vec2(0.0, 4.0)).expand(2.0), 6.0, with_alpha(Color32::BLACK, 0.35));
+            if liked {
+                liked_cover(&p, img, self.c("accent"), self.c("button-active"));
+            } else {
+                self.cov(&p, img, &data.img, 6.0, uri.starts_with("spotify:artist:"));
+            }
+            let tx = img.right() + 24.0;
+            let tw = hrect.right() - tx - pad;
+            text_clip(&p, pos2(tx, img.top() + 40.0), Align2::LEFT_TOP, &data.sub, regular(14.0), text, tw);
+            let title_size = if data.name.chars().count() < 14 { 72.0 } else if data.name.chars().count() < 26 { 48.0 } else { 32.0 };
+            text_wrap(&p, pos2(tx, img.top() + 62.0), &data.name, bold(title_size), text, tw, 2);
+            let total: f64 = data.tracks.iter().map(|t| t.ms).sum();
+            let mut meta = vec![];
+            if !data.owner.is_empty() {
+                meta.push(data.owner.clone());
+            }
+            if !data.year.is_empty() {
+                meta.push(data.year.clone());
+            }
+            if !uri.starts_with("spotify:artist:") {
+                meta.push(format!("{} songs, {}", data.tracks.len(), fmt_total(total)));
+            }
+            text_clip(&p, pos2(tx, img.bottom() - 4.0), Align2::LEFT_BOTTOM, &meta.join(" • "), regular(14.0), text, tw);
+
+            // Action bar.
+            ui.add_space(12.0);
+            ui.horizontal(|ui| {
+                ui.add_space(pad);
+                let here = self.state.ctx == data.ctx;
+                let (r, resp) = ui.allocate_exact_size(Vec2::splat(56.0), Sense::click());
+                play_circle(ui.painter(), r.center(), 56.0, self.c("button"), here && self.state.playing, resp.hovered());
+                if resp.clicked() {
+                    if here { self.control("toggle", json!(null)) } else { self.play(&data.ctx, None) }
+                }
+                ui.add_space(16.0);
+                let sh = self.state.shuffle;
+                if icon_button(ui, Icon::Shuffle, 40.0, 0.7, if sh { self.c("accent") } else { sub }, text, true).on_hover_text("Shuffle").clicked() {
+                    self.control("shuffle", json!(null));
+                }
+                // Save or follow this page, as Spotify's own page has it.
+                if !liked {
+                    ui.add_space(12.0);
+                    let saved = self.library.iter().any(|c| c.uri == data.ctx);
+                    let artist = uri.starts_with("spotify:artist:");
+                    let label = if artist {
+                        if saved { "Following" } else { "Follow" }
+                    } else if saved {
+                        "Saved"
+                    } else {
+                        "Save"
+                    };
+                    let fill = self.c("main-elevated");
+                    if pill(ui, label, fill, text, Some(with_alpha(sub, 0.5))).clicked() {
+                        if saved {
+                            self.edit("libRemove", json!(data.ctx), "Removed from Your Library", &[]);
+                        } else {
+                            self.edit("libAdd", json!(data.ctx), "Saved to Your Library", &[]);
+                        }
+                    }
+                }
+                // A playlist's own menu: copy it, or rename or delete it when it is yours.
+                if uri.starts_with("spotify:playlist:") {
+                    let own = self.library.iter().find(|c| c.uri == data.ctx).is_some_and(|c| c.own);
+                    let mut ask_rename = false;
+                    let mut ask_delete = false;
+                    ui.menu_button(egui::RichText::new("•••").font(bold(15.0)).color(sub), |ui| {
+                        ui.set_min_width(180.0);
+                        if ui.button("Copy link").clicked() {
+                            let id = data.ctx.rsplit(':').next().unwrap_or("");
+                            ui.ctx().copy_text(format!("https://open.spotify.com/playlist/{id}"));
+                            self.notify("Link copied to clipboard");
+                            ui.close();
+                        }
+                        if own {
+                            ui.separator();
+                            if ui.button("Rename").clicked() {
+                                ask_rename = true;
+                                ui.close();
+                            }
+                            if ui.button("Delete").clicked() {
+                                ask_delete = true;
+                                ui.close();
+                            }
+                        }
+                    });
+                    if ask_rename {
+                        self.rename_playlist = Some((data.ctx.clone(), data.name.clone()));
+                    }
+                    if ask_delete {
+                        self.delete_playlist = Some((data.ctx.clone(), data.name.clone()));
+                    }
+                }
+                if let Some(d) = (!data.desc.is_empty()).then(|| data.desc.clone()) {
+                    ui.add_space(12.0);
+                    ui.label(egui::RichText::new(strip_html(&d)).color(sub).font(regular(13.0)));
+                }
+            });
+            ui.add_space(16.0);
+            let is_artist = uri.starts_with("spotify:artist:");
+            if is_artist {
+                ui.horizontal(|ui| {
+                    ui.add_space(pad);
+                    ui.label(egui::RichText::new("Popular").font(bold(24.0)));
+                });
+                ui.add_space(8.0);
+            }
+            let show_album = !uri.starts_with("spotify:album:");
+            let show_added = !is_artist && !uri.starts_with("spotify:album:");
+            self.track_table(ui, pad, &data.tracks, &data.ctx, show_album, show_added, !is_artist);
+            if !data.related.is_empty() {
+                ui.add_space(24.0);
+                self.shelf(ui, pad, "", "Discography", &data.related.clone());
+            }
+            ui.add_space(32.0);
+        });
+    }
+
+    #[allow(clippy::too_many_arguments)]
+    pub(super) fn track_table(&mut self, ui: &mut Ui, pad: f32, tracks: &[Track], ctx: &str, show_album: bool, show_added: bool, header: bool) {
+        let text = self.c("text");
+        let sub = self.c("subtext");
+        let width = ui.available_width() - pad * 2.0;
+        let album_col = show_album && width > 640.0;
+        let added_col = show_added && width > 900.0;
+        let dur_w = 72.0;
+        let title_w = if album_col { (width - INDEX_COL - dur_w - if added_col { 160.0 } else { 0.0 }) * 0.55 } else { width - INDEX_COL - dur_w - 16.0 };
+        let album_x = INDEX_COL + 16.0 + title_w + 16.0;
+        let added_x = width - dur_w - 160.0;
+        if header {
+            let (r, _) = ui.allocate_exact_size(vec2(ui.available_width(), 36.0), Sense::hover());
+            let row = Rect::from_min_size(pos2(r.left() + pad, r.top()), vec2(width, 36.0));
+            let p = ui.painter();
+            p.text(pos2(row.left() + INDEX_COL / 2.0, row.center().y), Align2::CENTER_CENTER, "#", regular(14.0), sub);
+            p.text(pos2(row.left() + INDEX_COL + 16.0, row.center().y), Align2::LEFT_CENTER, "Title", regular(14.0), sub);
+            if album_col {
+                p.text(pos2(row.left() + album_x, row.center().y), Align2::LEFT_CENTER, "Album", regular(14.0), sub);
+            }
+            if added_col {
+                p.text(pos2(row.left() + added_x, row.center().y), Align2::LEFT_CENTER, "Date added", regular(14.0), sub);
+            }
+            icons::paint(p, Rect::from_center_size(pos2(row.right() - 36.0, row.center().y), Vec2::splat(16.0)), Icon::Clock, sub);
+            p.line_segment([pos2(row.left(), row.bottom()), pos2(row.right(), row.bottom())], Stroke::new(1.0, with_alpha(self.c("border-inactive"), 0.6)));
+            ui.add_space(8.0);
+        }
+        let row_h = self.shape().row;
+        // Only covers near the viewport are loaded: a long list used to request and upload every
+        // album cover at once, which cost hundreds of MB of driver memory for rows nobody saw.
+        let near = ui.clip_rect().expand2(vec2(0.0, row_h * 2.0));
+        for (i, t) in tracks.iter().enumerate() {
+            let (r, resp) = ui.allocate_exact_size(vec2(ui.available_width(), row_h), Sense::click_and_drag());
+            let row = Rect::from_min_size(pos2(r.left() + pad, r.top()), vec2(width, row_h));
+            if !t.uri.is_empty() && t.uri.starts_with("spotify:") {
+                let artist = t.artists.first().map(|a| a.name.as_str()).unwrap_or("");
+                resp.dnd_set_drag_payload(DragSongs {
+                    uris: vec![t.uri.clone()],
+                    label: if artist.is_empty() { t.name.clone() } else { format!("{} • {artist}", t.name) },
+                });
+            }
+            let p = ui.painter().clone();
+            let current = !t.uri.is_empty() && t.uri == self.state.uri;
+            let selected = self.selected.as_deref() == Some(&*format!("{}#{}", t.uri, i));
+            if selected {
+                p.rect_filled(row, 4.0, self.c("highlight-elevated"));
+            } else if resp.hovered() {
+                p.rect_filled(row, 4.0, self.c("highlight"));
+            }
+            let ic = pos2(row.left() + INDEX_COL / 2.0, row.center().y);
+            let hover_play = ui.interact(Rect::from_center_size(ic, Vec2::splat(28.0)), ui.scope_id().with(("rp", i, &t.uri)), Sense::click());
+            if resp.hovered() || hover_play.hovered() {
+                icons::paint(&p, Rect::from_center_size(ic, Vec2::splat(14.0)), if current && self.state.playing { Icon::Pause } else { Icon::Play }, text);
+            } else if current && self.state.playing {
+                icons::paint(&p, Rect::from_center_size(ic, Vec2::splat(14.0)), Icon::Bars, self.c("accent"));
+            } else {
+                p.text(ic, Align2::CENTER_CENTER, format!("{}", i + 1), regular(15.0), if current { self.c("accent") } else { sub });
+            }
+            let mut tx = row.left() + INDEX_COL + 16.0;
+            if show_album && !t.img.is_empty() {
+                let img = Rect::from_min_size(pos2(tx, row.center().y - 20.0), Vec2::splat(40.0));
+                if near.intersects(row) {
+                    self.cov(&p, img, &t.img, 4.0, false);
+                }
+                tx = img.right() + 12.0;
+            }
+            let tw = row.left() + INDEX_COL + 16.0 + title_w - tx;
+            let fade = if t.playable { 1.0 } else { 0.45 };
+            text_clip(&p, pos2(tx, row.center().y - 2.0), Align2::LEFT_BOTTOM, &t.name, regular(16.0), with_alpha(if current { self.c("accent") } else { text }, fade), tw);
+            let artists = t.artists.iter().map(|a| a.name.as_str()).filter(|n| !n.is_empty()).collect::<Vec<_>>().join(", ");
+            let mut ax = tx;
+            if t.explicit {
+                let e = Rect::from_min_size(pos2(ax, row.center().y + 4.0), vec2(16.0, 16.0));
+                p.rect_filled(e, 2.0, with_alpha(sub, 0.7));
+                p.text(e.center(), Align2::CENTER_CENTER, "E", bold(10.0), self.c("main"));
+                ax += 22.0;
+            }
+            text_clip(&p, pos2(ax, row.center().y + 4.0), Align2::LEFT_TOP, &artists, regular(14.0), with_alpha(sub, fade), tw - (ax - tx));
+            if album_col {
+                text_clip(&p, pos2(row.left() + album_x, row.center().y), Align2::LEFT_CENTER, &t.album.name, regular(14.0), sub, (if added_col { added_x } else { width - dur_w }) - album_x - 16.0);
+            }
+            if added_col {
+                p.text(pos2(row.left() + added_x, row.center().y), Align2::LEFT_CENTER, &t.added, regular(14.0), sub);
+            }
+            // Search results do not carry a length; leave the column empty instead of 0:00.
+            let dur = if t.ms > 0.0 { fmt_ms(t.ms) } else { String::new() };
+            p.text(pos2(row.right() - 24.0, row.center().y), Align2::RIGHT_CENTER, dur, regular(14.0), sub);
+            if hover_play.clicked() {
+                if current { self.control("toggle", json!(null)) } else { self.play(ctx, Some(t)) }
+            } else if resp.double_clicked() {
+                self.play(ctx, Some(t));
+            } else if resp.clicked() {
+                self.selected = Some(format!("{}#{}", t.uri, i));
+            }
+            let t2 = t.clone();
+            resp.context_menu(|ui| {
+                if ui.button("Play").clicked() {
+                    self.play(ctx, Some(&t2));
+                    ui.close();
+                }
+                if ui.button("Play next").clicked() {
+                    self.control("playNext", json!(t2.uri));
+                    self.notify("Playing next");
+                    ui.close();
+                }
+                if ui.button("Add to queue").clicked() {
+                    self.control("queue", json!(t2.uri));
+                    self.notify("Added to queue");
+                    ui.close();
+                }
+                ui.separator();
+                self.add_to_playlist_menu(ui, &t2.uri, &t2.name);
+                self.liked_menu_item(ui, &t2.uri);
+                if !t2.uid.is_empty() {
+                    if let Some(pl) = self.library.iter().find(|c| c.uri == ctx && c.edit).cloned() {
+                        if ui.button("Remove from this playlist").clicked() {
+                            self.edit("removeFrom", json!({"playlist": pl.uri, "uri": t2.uri, "uid": t2.uid}), format!("Removed from {}", pl.name), &[&pl.uri]);
+                            ui.close();
+                        }
+                    }
+                }
+                ui.separator();
+                if !t2.album.uri.is_empty() && ui.button("Go to album").clicked() {
+                    self.go(Route::Open(t2.album.uri.clone()));
+                    ui.close();
+                }
+                if let Some(a) = t2.artists.iter().find(|a| !a.uri.is_empty()) {
+                    if ui.button("Go to artist").clicked() {
+                        self.go(Route::Open(a.uri.clone()));
+                        ui.close();
+                    }
+                }
+                if ui.button("Copy song link").clicked() {
+                    let id = t2.uri.rsplit(':').next().unwrap_or("");
+                    ui.ctx().copy_text(format!("https://open.spotify.com/track/{id}"));
+                    ui.close();
+                }
+                self.script_menu_items(ui, &t2.uri);
+            });
+        }
+    }
+
+    pub(super) fn search_page(&mut self, ui: &mut Ui) {
+        let sub = self.c("subtext");
+        egui::ScrollArea::vertical().id_salt("search").auto_shrink([false, false]).show(ui, |ui| {
+            let pad = content_pad(ui.available_width());
+            ui.add_space(20.0);
+            let res = match &self.search_res {
+                None => {
+                    ui.horizontal(|ui| {
+                        ui.add_space(pad);
+                        ui.label(egui::RichText::new("Start typing to search Spotify").font(bold(24.0)));
+                    });
+                    ui.add_space(16.0);
+                    let lib: Vec<Card> = self.library.iter().take(12).cloned().collect();
+                    self.shelf(ui, pad, "", "From Your Library", &lib);
+                    return;
+                }
+                Some(Err(e)) => {
+                    let e = e.clone();
+                    ui.horizontal(|ui| {
+                        ui.add_space(pad);
+                        ui.label(egui::RichText::new(format!("Search failed: {e}")).color(sub));
+                    });
+                    return;
+                }
+                Some(Ok(r)) => r.clone(),
+            };
+            if res.tracks.is_empty() && res.cards.is_empty() {
+                ui.horizontal(|ui| {
+                    ui.add_space(pad);
+                    ui.label(egui::RichText::new(format!("No results found for \"{}\"", self.search_q.trim())).font(bold(20.0)));
+                });
+                return;
+            }
+            // What to show: everything, or one kind of result.
+            let text = self.c("text");
+            ui.horizontal(|ui| {
+                ui.add_space(pad);
+                ui.spacing_mut().item_spacing.x = 8.0;
+                let el = self.c("main-elevated");
+                for (i, label) in ["All", "Songs", "Albums", "Artists", "Playlists"].iter().enumerate() {
+                    if chip(ui, label, self.search_tab == i as u8, el, text, text).clicked() {
+                        self.search_tab = i as u8;
+                    }
+                }
+            });
+            ui.add_space(20.0);
+            let tab = self.search_tab;
+            if tab <= 1 {
+                let songs: Vec<Track> = if tab == 1 { res.tracks.clone() } else { res.tracks.iter().take(8).cloned().collect() };
+                if tab == 1 || !songs.is_empty() {
+                    ui.horizontal(|ui| {
+                        ui.add_space(pad);
+                        ui.label(egui::RichText::new("Songs").font(bold(24.0)));
+                    });
+                    ui.add_space(8.0);
+                    if songs.is_empty() {
+                        ui.horizontal(|ui| {
+                            ui.add_space(pad);
+                            ui.label(egui::RichText::new(format!("No songs for \"{}\"", self.search_q.trim())).color(sub));
+                        });
+                    } else {
+                        self.track_table(ui, pad, &songs, "", true, false, false);
+                    }
+                    ui.add_space(24.0);
+                }
+            }
+            let cats: &[(&str, &str)] = match tab {
+                2 => &[("Albums", "album")],
+                3 => &[("Artists", "artist")],
+                4 => &[("Playlists", "playlist")],
+                _ => &[("Artists", "artist"), ("Albums", "album"), ("Playlists", "playlist")],
+            };
+            for (title, kind) in cats {
+                let items: Vec<Card> = res.cards.iter().filter(|c| c.kind == *kind).cloned().collect();
+                if items.is_empty() {
+                    if tab != 0 {
+                        ui.horizontal(|ui| {
+                            ui.add_space(pad);
+                            ui.label(egui::RichText::new(format!("No {} for \"{}\"", title.to_lowercase(), self.search_q.trim())).color(sub));
+                        });
+                    }
+                    continue;
+                }
+                self.shelf(ui, pad, "", title, &items);
+            }
+        });
+    }
+
+}

@@ -48,8 +48,8 @@ This page lists the extensions that are really used, and where each one stands i
 
 | Extension | What it does | In Tonebox |
 | --- | --- | --- |
-| Sleep Timer (community, in the Spicetify Marketplace) | Pauses playback after a chosen time. | `now` — Extras, Sleep timer: 15, 30, 45 or 60 minutes, or the end of the song that plays. |
-| Loopy Loop (`loopyLoop.js`) | Marks a start and an end on the progress bar and repeats that part. | `now` — Extras, Loop, or Alt+A and Alt+B; the part shows in the accent colour on the progress line. |
+| Sleep Timer (community, in the Spicetify Marketplace) | Pauses playback after a chosen time. | `now` — Make it yours, Extras, Sleep timer: 15, 30, 45 or 60 minutes, or the end of the song that plays. |
+| Loopy Loop (`loopyLoop.js`) | Marks a start and an end on the progress bar and repeats that part. | `now` — Make it yours, Extras, Loop, or Alt+A and Alt+B; the part shows in the accent colour on the progress line. |
 | Sesh-Stats (bojanraic) | Listening figures for the session. | `now` — the Your listening page: saved songs, saved hours, artists, and the songs played lately. Genre spread is not included. |
 
 ### Words
@@ -75,8 +75,8 @@ Spotify's desktop client, because a Spicetify extension can only draw inside Spo
 
 ## What this round added
 
-- **Sleep timer** — `src/timers.rs`, in the Extras menu of the top bar. The countdown shows in the
-  Extras label while it runs.
+- **Sleep timer** — `src/timers.rs`, in the Extras section of Make it yours. The countdown shows
+  there while it runs, and the sliders icon in the top bar turns to the accent colour.
 - **Song reminder** — the same file. A song that plays can be set to start again in 5, 15, 30 or 60
   minutes, for a person who wants to be pulled back to it.
 - **A–B loop** — `src/abloop.rs`. Alt+A marks the start, Alt+B the end, Alt+X clears it. The marked

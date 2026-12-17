@@ -13,7 +13,6 @@ use std::sync::{Arc, Mutex};
 use std::time::Duration;
 
 use eframe::egui;
-use serde_json::Value;
 
 pub const CURRENT_VERSION: &str = env!("CARGO_PKG_VERSION");
 pub const GITHUB_REPO: &str = "GekkeTovie/tonebox";
@@ -136,83 +135,6 @@ pub fn plain_changelog(body: &str) -> String {
         out.pop();
     }
     out.join("\n")
-}
-
-pub fn parse_release_json(v: &Value) -> Option<ReleaseInfo> {
-    if v.get("draft").and_then(|b| b.as_bool()) == Some(true) {
-        return None;
-    }
-    let tag_name = v.get("tag_name").and_then(|s| s.as_str())?.trim().to_string();
-    if tag_name.is_empty() {
-        return None;
-    }
-    let version = tag_name.trim_start_matches(['v', 'V']).to_string();
-    let title = v
-        .get("name")
-        .and_then(|s| s.as_str())
-        .map(str::trim)
-        .filter(|s| !s.is_empty())
-        .map(str::to_string)
-        .unwrap_or_else(|| format!("Tonebox {version}"));
-    let changelog = plain_changelog(v.get("body").and_then(|s| s.as_str()).unwrap_or(""));
-    let published_at = v
-        .get("published_at")
-        .and_then(|s| s.as_str())
-        .map(|s| s.split('T').next().unwrap_or(s).to_string())
-        .unwrap_or_default();
-    let html_url = v
-        .get("html_url")
-        .and_then(|s| s.as_str())
-        .map(str::to_string)
-        .unwrap_or_else(|| format!("https://github.com/{GITHUB_REPO}/releases/tag/{tag_name}"));
-
-    let assets = v.get("assets").and_then(|a| a.as_array()).map(|a| a.as_slice()).unwrap_or(&[]);
-    let mut installer_name = None;
-    let mut installer_url = None;
-    let mut installer_size = 0u64;
-    let mut sha256_url = None;
-
-    for asset in assets {
-        let name = asset.get("name").and_then(|s| s.as_str()).unwrap_or("");
-        let url = asset.get("browser_download_url").and_then(|s| s.as_str()).unwrap_or("");
-        if name.is_empty() || url.is_empty() {
-            continue;
-        }
-        let lower = name.to_ascii_lowercase();
-        if lower.ends_with(".exe") && !lower.contains("uninstall") {
-            let prefer = lower.contains("setup") || installer_name.is_none();
-            if prefer {
-                installer_name = Some(name.to_string());
-                installer_url = Some(url.to_string());
-                installer_size = asset.get("size").and_then(|n| n.as_u64()).unwrap_or(0);
-            }
-        }
-    }
-
-    if let Some(ref exe_name) = installer_name {
-        let expected_sha = format!("{}.sha256", exe_name.to_ascii_lowercase());
-        for asset in assets {
-            let name = asset.get("name").and_then(|s| s.as_str()).unwrap_or("");
-            let url = asset.get("browser_download_url").and_then(|s| s.as_str()).unwrap_or("");
-            if name.to_ascii_lowercase() == expected_sha && !url.is_empty() {
-                sha256_url = Some(url.to_string());
-                break;
-            }
-        }
-    }
-
-    Some(ReleaseInfo {
-        tag_name,
-        version,
-        title,
-        changelog,
-        published_at,
-        html_url,
-        installer_name,
-        installer_url,
-        installer_size,
-        sha256_url,
-    })
 }
 
 pub fn spawn_check(ctx: egui::Context, manual: bool) -> Arc<Mutex<Option<CheckResult>>> {
@@ -876,40 +798,24 @@ mod tests {
 
     #[test]
     fn sha256_matches_nist_vectors() {
-        let h_empty = Sha256::new().finalize_hex();
-        assert_eq!(h_empty, "e3b0c44298fc1c149afbf4c8996fb92427ae41e4649b934ca495991b7852b855");
-
-        let mut s = Sha256::new();
-        s.update(b"abc");
-        assert_eq!(s.finalize_hex(), "ba7816bf8f01cfea414140de5dae2223b00361a396177a9cb410ff61f20015ad");
+        let hash = |msg: &[u8]| {
+            let mut s = Sha256::new();
+            s.update(msg);
+            s.finalize_hex()
+        };
+        assert_eq!(hash(b""), "e3b0c44298fc1c149afbf4c8996fb92427ae41e4649b934ca495991b7852b855");
+        assert_eq!(hash(b"abc"), "ba7816bf8f01cfea414140de5dae2223b00361a396177a9cb410ff61f20015ad");
+        assert_eq!(
+            hash(b"abcdbcdecdefdefgefghfghighijhijkijkljklmklmnlmnomnopnopq"),
+            "248d6a61d20638b8e5c026930c3e6039a33ce45964ff2167f6ecedd419db06c1"
+        );
+        assert_eq!(hash(&[b'a'; 57]), "f13b2d724659eb3bf47f2dd6af1accc87b81f09f59f2b75e5c0bed6589dfe8c6");
+        assert_eq!(hash(&[b'a'; 64]), "ffe054fe7ae0cb6dc65c3af9b61d5209f439851db43d0ba5997337df154668eb");
+        assert_eq!(hash(&[b'a'; 100]), "2816597888e4a0d3a36b82b83316ab32680eb8f00f8cd3b904d681246d285a0e");
     }
 
     #[test]
-    fn parse_release_selects_setup_and_sha256() {
-        let json = serde_json::json!({
-            "tag_name": "v0.1.1",
-            "name": "Tonebox 0.1.1",
-            "body": "- Built-in GitHub update check",
-            "published_at": "2026-12-09T14:00:00Z",
-            "html_url": "https://github.com/GekkeTovie/tonebox/releases/tag/v0.1.1",
-            "draft": false,
-            "assets": [
-                {
-                    "name": "Tonebox-Setup-0.1.1.exe",
-                    "browser_download_url": "https://github.com/GekkeTovie/tonebox/releases/download/v0.1.1/Tonebox-Setup-0.1.1.exe",
-                    "size": 16402944
-                },
-                {
-                    "name": "Tonebox-Setup-0.1.1.exe.sha256",
-                    "browser_download_url": "https://github.com/GekkeTovie/tonebox/releases/download/v0.1.1/Tonebox-Setup-0.1.1.exe.sha256",
-                    "size": 91
-                }
-            ]
-        });
-        let info = parse_release_json(&json).unwrap();
-        assert_eq!(info.version, "0.1.1");
-        assert_eq!(info.installer_name.as_deref(), Some("Tonebox-Setup-0.1.1.exe"));
-        assert!(info.sha256_url.is_some());
+    fn the_sha256_file_gives_a_lowercase_hash() {
         assert_eq!(
             parse_sha256_file("D13F91AC2D1CA187312810575F04FBE3110BE5DE283138131ACDB15C105CF5E6  Tonebox-Setup-0.1.0.exe\n").as_deref(),
             Some("d13f91ac2d1ca187312810575f04fbe3110be5de283138131acdb15c105cf5e6")

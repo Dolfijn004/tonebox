@@ -12,12 +12,11 @@ mod extensions;
 mod fullscreen;
 mod icons;
 mod images;
-mod log_report;
 mod logger;
 mod lyrics;
 mod lyrics_view;
 mod mini;
-mod report_ui;
+mod report;
 mod stats;
 mod timers;
 // The player setup is shared with the setup program, so both do the same thing.

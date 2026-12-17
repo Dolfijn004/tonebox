@@ -1175,3 +1175,18 @@ pub fn unpark_all() {
     #[cfg(not(target_os = "windows"))]
     let _ = parked;
 }
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn quote_arg_quotes_only_when_needed() {
+        assert_eq!(quote_arg(""), "\"\"");
+        assert_eq!(quote_arg("abc"), "abc");
+        assert_eq!(quote_arg("a b"), "\"a b\"");
+        assert_eq!(quote_arg("a\"b"), "\"a\\\"b\"");
+        assert_eq!(quote_arg("C:\\Program Files\\"), "\"C:\\Program Files\\\\\"");
+        assert_eq!(quote_arg("a\\b c"), "\"a\\b c\"");
+    }
+}

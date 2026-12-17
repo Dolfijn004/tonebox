@@ -8,11 +8,18 @@
 
 use super::*;
 
-/// The top-bar button that opens the panel.
+/// The top-bar button that opens the panel. A running timer keeps its countdown in the hover.
 pub fn toggle_button(app: &mut TonApp, ui: &mut Ui) {
     let on = app.panel_open;
+    let now = Instant::now();
+    let left = app.timers.sleep_left(now).or_else(|| app.timers.remind_left(now));
+    let busy = app.timers.busy();
     let (sub, text, accent) = (app.c("subtext"), app.c("text"), app.c("accent"));
-    if icon_button(ui, Icon::Sliders, 32.0, 0.6, if on { accent } else { sub }, text, true).on_hover_text("Make it yours").clicked() {
+    let tip = match left {
+        Some(d) => format!("Make it yours · {}", crate::timers::clock(d)),
+        None => "Make it yours".to_string(),
+    };
+    if icon_button(ui, Icon::Sliders, 32.0, 0.6, if on || busy { accent } else { sub }, text, true).on_hover_text(tip).clicked() {
         app.panel_open = !app.panel_open;
     }
 }
@@ -75,6 +82,8 @@ pub fn draw(app: &mut TonApp, ctx: &egui::Context) {
                             .font(regular(11.0))
                             .color(with_alpha(sub, 0.85)),
                     );
+
+                    extras(app, ui, text, sub);
 
                     heading(ui, "Window", sub);
                     let mut save = false;
@@ -209,6 +218,103 @@ fn heading(ui: &mut Ui, title: &str, sub: Color32) {
     ui.add_space(4.0);
 }
 
+/// The extra tools that used to sit behind the Extras menu in the top bar.
+fn extras(app: &mut TonApp, ui: &mut Ui, text: Color32, sub: Color32) {
+    heading(ui, "Extras", sub);
+    let now = Instant::now();
+    let accent = app.c("accent");
+    if let Some(left) = app.timers.sleep_left(now) {
+        ui.label(egui::RichText::new(format!("Sleep timer in {}", crate::timers::clock(left))).font(regular(12.0)).color(accent));
+    }
+    if let Some(left) = app.timers.remind_left(now) {
+        ui.label(egui::RichText::new(format!("Reminder in {}", crate::timers::clock(left))).font(regular(12.0)).color(accent));
+    }
+
+    ui.label(egui::RichText::new("Sleep timer").font(regular(14.0)).color(text));
+    ui.horizontal_wrapped(|ui| {
+        for (mins, label) in [(15u64, "15 minutes"), (30, "30 minutes"), (45, "45 minutes"), (60, "1 hour")] {
+            if pill(ui, label, Color32::TRANSPARENT, text, Some(sub)).clicked() {
+                app.timers.sleep_in(now, Duration::from_secs(mins * 60), label);
+                crate::logger::info(&format!("sleep timer: {label}"));
+                app.notify(format!("Pausing in {label}"));
+            }
+        }
+        if pill(ui, "End of song", Color32::TRANSPARENT, text, Some(sub)).clicked() {
+            let (pos, dur) = (app.progress_ms(), app.state.dur);
+            app.timers.sleep_at_song_end(now, pos, dur);
+            crate::logger::info("sleep timer: the end of this song");
+            app.notify("Pausing when this song ends");
+        }
+        if pill(ui, "Off", Color32::TRANSPARENT, text, Some(sub)).clicked() {
+            let had = app.timers.cancel_sleep();
+            crate::logger::info("sleep timer: off");
+            app.notify(if had { "Sleep timer off" } else { "No sleep timer was set" });
+        }
+    });
+    ui.add_space(8.0);
+
+    let (uri, name, ad) = (app.state.uri.clone(), app.state.name.clone(), app.state.ad);
+    ui.label(egui::RichText::new("Remind me of this song").font(regular(14.0)).color(text));
+    if uri.is_empty() || ad {
+        ui.label(egui::RichText::new("Play a song first.").font(regular(11.0)).color(sub));
+    } else {
+        let (r, _) = ui.allocate_exact_size(vec2(ui.available_width(), 16.0), Sense::hover());
+        text_clip(ui.painter(), r.left_top(), Align2::LEFT_TOP, &name, regular(11.0), sub, r.width());
+        ui.horizontal_wrapped(|ui| {
+            for (mins, label) in [(5u64, "in 5 minutes"), (15, "in 15 minutes"), (30, "in 30 minutes"), (60, "in 1 hour")] {
+                if pill(ui, label, Color32::TRANSPARENT, text, Some(sub)).clicked() {
+                    app.timers.remind_in(now, Duration::from_secs(mins * 60), &uri, &name);
+                    crate::logger::info(&format!("reminder: {name} {label}"));
+                    app.notify(format!("Will play {name} {label}"));
+                }
+            }
+            if pill(ui, "Cancel the reminder", Color32::TRANSPARENT, text, Some(sub)).clicked() {
+                let had = app.timers.cancel_remind();
+                crate::logger::info("reminder: cancelled");
+                app.notify(if had { "Reminder cancelled" } else { "No reminder was set" });
+            }
+        });
+    }
+    ui.add_space(8.0);
+
+    let here = app.progress_ms();
+    ui.label(egui::RichText::new(format!("Loop · {}", app.ab.label())).font(regular(14.0)).color(text));
+    ui.horizontal_wrapped(|ui| {
+        if pill(ui, &format!("Mark A at {}", fmt_ms(here)), Color32::TRANSPARENT, text, Some(sub)).clicked() {
+            app.loop_song = app.state.uri.clone();
+            let msg = app.ab.set_a(here);
+            crate::logger::info(&format!("loop: {msg}"));
+            app.notify(msg);
+        }
+        if pill(ui, &format!("Mark B at {}", fmt_ms(here)), Color32::TRANSPARENT, text, Some(sub)).clicked() {
+            match app.ab.set_b(here) {
+                Ok(msg) => {
+                    crate::logger::info(&format!("loop: {msg}"));
+                    app.notify(msg);
+                }
+                Err(e) => app.notify(e),
+            }
+        }
+        if pill(ui, "Clear the loop", Color32::TRANSPARENT, text, Some(sub)).clicked() {
+            let had = app.ab.clear();
+            crate::logger::info("loop: cleared");
+            app.notify(if had { "Loop cleared" } else { "No loop was set" });
+        }
+    });
+    ui.add_space(8.0);
+
+    ui.horizontal_wrapped(|ui| {
+        if pill(ui, if app.mini.open { "Close the mini player" } else { "Mini player" }, Color32::TRANSPARENT, text, Some(sub)).clicked() {
+            let on = !app.mini.open;
+            app.set_mini_player(on);
+        }
+        if pill(ui, "Your listening", Color32::TRANSPARENT, text, Some(sub)).clicked() {
+            app.panel_open = false;
+            app.go(Route::Stats);
+        }
+    });
+}
+
 /// One setting: a name, a line that says what it does, and a switch on the right.
 fn toggle_row(ui: &mut Ui, title: &str, body: &str, value: bool, text: Color32, sub: Color32, accent: Color32) -> Option<bool> {
     let mut next = None;
@@ -218,14 +324,7 @@ fn toggle_row(ui: &mut Ui, title: &str, body: &str, value: bool, text: Color32, 
             ui.label(egui::RichText::new(body).font(regular(11.0)).color(sub));
         });
         ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
-            let (rect, resp) = ui.allocate_exact_size(vec2(36.0, 20.0), Sense::click());
-            let p = ui.painter();
-            p.rect_filled(rect, 10.0, if value { accent } else { with_alpha(sub, 0.35) });
-            let knob_x = if value { rect.right() - 10.0 } else { rect.left() + 10.0 };
-            p.circle_filled(pos2(knob_x, rect.center().y), 7.0, if value { on(accent) } else { Color32::WHITE });
-            if resp.on_hover_text(if value { "On" } else { "Off" }).clicked() {
-                next = Some(!value);
-            }
+            next = super::switch(ui, value, true, accent, sub, "Off", "On");
         });
     });
     next

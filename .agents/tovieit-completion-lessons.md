@@ -11,3 +11,56 @@
   of half-finished work under a version number someone else is using.
 - **Check:** the release waited, then shipped as 0.1.24 with both changes in one commit
   (`86850f9`), `cargo test` 123 passed, and the installed exe reported 0.1.24.
+
+## 2026-12-15 — Tonebox buttons: check main and the old layout first
+
+- **Trigger:** a request says a button must come back or be visible (the Logs button, device and song buttons), while `main` already has a similar button (the bug icon opens the reporter; a device button sits next to Lyrics).
+- **Next time:** check the button's history with `git log -S` and read the old bar before editing, then ask one concrete question with the current spots. That changed the plan here: keep the bug icon and add a text **Logs** button beside it, and add a second device button on the right of the player bar while keeping the one next to Lyrics.
+- **Check:** `git show c67e2d1^:src/app.rs` gave the old right-hand order; `cargo test --quiet` 145 passed after each commit (`62ac60a`, `8b2dbcc`, `bd02daf`). The new buttons were not checked live in the app.
+
+## 2026-12-15 — Tonebox player bar: anchor the button and pixel-snap thin icons
+
+- **Trigger:** a player-bar button must sit on the scrubber midpoint, or a tiny filled icon looks uneven at a theme zoom (here 0.9 made the pause bars 2 px and 3 px wide).
+- **Next time:** anchor the single button's rect on the reference (`center.center().x`) and build the left and right button groups around it, not the whole controls row; keep a pure fit test at narrow widths. For icons made of thin rects, snap the bars to whole device pixels with `Painter::pixels_per_point()` and use zero corner radius.
+- **Check:** `cargo test --quiet` 146 passed after each commit (`8081991`, `1fa1010`); screenshots at 1792 px and 800 px show the play button over the scrubber midpoint. The fixed pause glyph was verified by geometry and the existing pixel inspection, not a live playing screenshot.
+
+## 2026-12-15 — Tonebox top bar and player bar button moves
+
+- **Trigger:** a request moves a button in the top bar (Logs/Extras) or removes one from the centred player bar row.
+- **Next time:** `top_bar` uses `Layout::right_to_left`, so source order is visual right-to-left: the Extras block goes before `panel::toggle_button` to sit on its right, and Logs goes after it to sit on its left. When removing a control from the player bar row, also update `controls_right_extent` / `bar_fit` so the centred fit stays correct.
+- **Check:** commits `1240615`, `3e58c18`, `06c88a0`, `6d26b9b`; `cargo test --quiet` 146 passed; the top bar order and icon geometry were verified by code and tests, not a live screenshot because the open app was left untouched.
+
+## 2026-12-15 — Tonebox: release build faalt op de draaiende eigen exe
+
+- **Trigger:** `cargo build --release` stopt met `error: failed to remove file ...\target\release\tonebox.exe` (`os error 5`, toegang geweigerd) terwijl de bron wel compileert.
+- **Wat er mis ging:** de oude Tonebox (pid 28888) draaide vanuit `target\release` en hield `tonebox.exe` vast; de build was niet kapot. De eerste build liep daardoor pas aan het einde van het linken vast. Een tweede build werd door de command-timeout tijdens het linken afgebroken.
+- **Volgende keer:** sluit vóór `cargo build --release` eerst de draaiende Tonebox uit `target\release` (eerst `CloseMainWindow`, anders `Stop-Process`), en start de nieuwe exe pas na de build. Draai lange release builds als achtergrondtaak en poll het logbestand, niet met een vaste wachttijd.
+- **Bewijs:** na sluiten van pid 28888 gaf `cargo build --release` exit 0 (3m27s), nieuwe `target/release/tonebox.exe` om 22:14; gestart als pid 2900, venster `Tonebox`, `Responding: True`; `cargo test` 146/146 groen.
+
+## 2026-12-16 — Tonebox extension audit: repeated Spicetify patch after `spicetify apply`
+
+- **Trigger:** a `spicetify apply` leaves Spotify's page blank with a duplicate declaration such as
+  `Identifier 'spicetifyApp0' has already been declared`.
+- **Next time:** inspect `%APPDATA%\Spotify\Apps\xpui\xpui-modules.js` (also
+  `xpui-snapshot.js` and `xpui.js`) for more than one `spicetifyAppN=` declaration; one declaration
+  plus references such as `<spicetifyApp0` is normal. A repeated patch is repaired safely with
+  `spicetify restore`, `backup`, then `apply` while Spotify is closed. Check the files after every
+  apply and keep a disk fault visible even when the old page still answers.
+- **Check:** `scan_duplicate_apps` / `patch_problems` tests in `src/spicetify.rs`; the live
+  `xpui-modules.js` on this PC has one `spicetifyApp0=` declaration; `cargo test --quiet` 150
+  passed, release build exit 0, new app running as pid 50792.
+
+## 2026-12-16 — Tonebox: hoge private commit door alle covers vooruit te laden
+
+- **Trigger:** Tonebox' private commit groeit met tientallen MB's na het openen van lange
+  playlists of een grote bibliotheek; op Windows is het grootste deel AMD-drivergeheugen voor
+  covertextures (ongeveer 0,6 MB per cover, mosaic-covers gebruiken vier textures).
+- **Next time:** laad covers alleen voor rijen dicht bij de viewport (`ui.clip_rect()` +
+  prefetch-marge) in zowel `track_table` als de zijbalk, en houd de LRU-cache hard begrensd
+  (`Images::sweep` direct na nieuwe covers, zonder wachttijd). Zet `KEEP_COVERS` niet onder het
+  aantal textures dat de Home-pagina zelf tegelijk gebruikt (mosaic-cards): 64 veroorzaakte
+  ontbrekende zijbalkstukjes, 120 houdt alles compleet.
+- **Check:** `cargo test --quiet` 150 passed, `cargo build --release` exit 0; live gemeten op
+  dezelfde reeks (vers → favorieten + scroll → Discover Weekly → Liked Songs): oud 276,2 →
+  368,7 MB (+92,5 MB), nieuw 201,3 → 217,2 MB (+15,9 MB); screenshots tonen volledige covers
+  en geladen rijen na scrollen.

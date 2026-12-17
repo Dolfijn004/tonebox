@@ -115,6 +115,52 @@ pub fn extensions_dirs() -> Vec<PathBuf> {
     vec![install_dir().join("Extensions"), user_dir().join("Extensions")]
 }
 
+/// Spotify's interface folder, where Spicetify writes its patch into.
+pub fn xpui_dir(spotify_path: &Path) -> PathBuf {
+    spotify_path.join("Apps").join("xpui")
+}
+
+/// `spicetify apply` adds one `spicetifyAppN=` declaration per custom app to Spotify's bundle.
+/// Applying it to a bundle that already has the patch adds the same declaration again, and
+/// Spotify's page then fails with a duplicate-declaration error such as "Identifier
+/// 'spicetifyApp0' has already been declared". This returns one English line for each repeated
+/// declaration in `text`.
+pub fn scan_duplicate_apps(text: &str) -> Vec<String> {
+    let mut counts: BTreeMap<String, usize> = BTreeMap::new();
+    let needle = "spicetifyApp";
+    let mut from = 0;
+    while let Some(pos) = text[from..].find(needle) {
+        let start = from + pos;
+        let after = &text[start + needle.len()..];
+        let digits = after.bytes().take_while(|b| b.is_ascii_digit()).count();
+        if digits > 0 && after.as_bytes().get(digits) == Some(&b'=') {
+            let id = format!("spicetifyApp{}", &after[..digits]);
+            *counts.entry(id).or_default() += 1;
+        }
+        from = start + needle.len();
+    }
+    counts
+        .into_iter()
+        .filter(|(_, n)| *n > 1)
+        .map(|(id, n)| format!("{id} is declared {n} times"))
+        .collect()
+}
+
+/// Looks at Spotify's patched interface files for the repeated custom-app declarations described
+/// above. Returns one English line per problem; an empty list means the files look clean.
+pub fn patch_problems(spotify_path: &Path) -> Vec<String> {
+    let dir = xpui_dir(spotify_path);
+    let mut out = Vec::new();
+    for name in ["xpui-modules.js", "xpui-snapshot.js", "xpui.js"] {
+        let path = dir.join(name);
+        let Ok(text) = std::fs::read_to_string(&path) else { continue };
+        for problem in scan_duplicate_apps(&text) {
+            out.push(format!("{name}: {problem}"));
+        }
+    }
+    out
+}
+
 /// Spicetify's command: in its install folder, or (Linux) on the PATH.
 fn cli_path() -> Option<PathBuf> {
     let name = if cfg!(target_os = "windows") { "spicetify.exe" } else { "spicetify" };
@@ -480,4 +526,69 @@ fn linux_font_in(dir: &Path, guess: &str, depth: u32) -> Option<PathBuf> {
         }
     }
     dirs.iter().find_map(|d| linux_font_in(d, guess, depth + 1))
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn css_colours_parse_hex_and_rgb_forms() {
+        let orange = Color32::from_rgb(255, 128, 0);
+        assert_eq!(parse_css_color("#ff8000"), Some(orange));
+        assert_eq!(parse_css_color("#f80"), Some(Color32::from_rgb(255, 136, 0)));
+        assert_eq!(parse_css_color("#ff800080"), Some(Color32::from_rgba_unmultiplied(255, 128, 0, 128)));
+        assert_eq!(parse_css_color("rgb(255, 128, 0)"), Some(orange));
+        assert_eq!(parse_css_color("rgb(255 128 0) !important"), Some(orange));
+        assert_eq!(parse_css_color("rgba(255, 128, 0, 0.5)"), Some(Color32::from_rgba_unmultiplied(255, 128, 0, 127)));
+        assert_eq!(parse_css_color("rgba(255, 128, 0, 1)"), Some(Color32::from_rgba_unmultiplied(255, 128, 0, 255)));
+        assert_eq!(parse_css_color("not-a-colour"), None);
+    }
+
+    #[test]
+    fn read_ini_reads_sections_values_and_comments() {
+        let path = std::env::temp_dir().join(format!("tonebox-read-ini-{}.ini", std::process::id()));
+        std::fs::write(
+            &path,
+            "; comment line\n[AdditionalOptions]\nextensions = foo.js ; inline comment\nbare-key\n# other comment\n[Other]\nkey = value with spaces\n",
+        )
+        .expect("write temp ini");
+        let ini = read_ini(&path);
+        let _ = std::fs::remove_file(&path);
+        assert_eq!(ini["AdditionalOptions"]["extensions"], "foo.js");
+        assert!(!ini["AdditionalOptions"].contains_key("bare-key"));
+        assert_eq!(ini["Other"]["key"], "value with spaces");
+        assert!(read_ini(Path::new("this-file-does-not-exist.ini")).is_empty());
+    }
+
+    /// A normal Spicetify custom-app patch declares each app once and refers to it elsewhere.
+    #[test]
+    fn a_clean_patch_has_no_repeated_app_declaration() {
+        let clean = ",spicetifyApp0=w.lazy((()=>new Promise(r=>Spicetify.Events.webpackLoaded.on(r)).then(()=>i.e(\"spicetify-routes-marketplace\"))))\nroute((spicetifyApp0,{}))\nspicetifyApp1=w.lazy(...)\n";
+        assert!(scan_duplicate_apps(clean).is_empty(), "one declaration per app is normal");
+        assert!(scan_duplicate_apps("spicetifyApp=1 and spicetifyAppX=2").is_empty(), "a name without digits is not a declaration");
+    }
+
+    /// The known broken page: `spicetify apply` wrote the same custom-app declaration twice.
+    #[test]
+    fn a_repeated_app_declaration_is_reported() {
+        let broken = ",spicetifyApp0=w.lazy(a),spicetifyApp0=w.lazy(a),route((spicetifyApp0,{}))";
+        let found = scan_duplicate_apps(broken);
+        assert_eq!(found, vec!["spicetifyApp0 is declared 2 times"]);
+    }
+
+    #[test]
+    fn patch_problems_reads_the_files_in_xpui() {
+        let root = std::env::temp_dir().join(format!("tonebox-patch-check-{}", std::process::id()));
+        let xpui = xpui_dir(&root);
+        let _ = std::fs::remove_dir_all(&root);
+        std::fs::create_dir_all(&xpui).expect("temp xpui folder");
+        std::fs::write(xpui.join("xpui-modules.js"), "spicetifyApp0=w.lazy(...)\nroute(spicetifyApp0)").expect("clean file");
+        assert!(patch_problems(&root).is_empty(), "a clean file gives no problem");
+        std::fs::write(xpui.join("xpui-modules.js"), "spicetifyApp0=w.lazy(...),spicetifyApp0=w.lazy(...)").expect("broken file");
+        let found = patch_problems(&root);
+        assert_eq!(found.len(), 1);
+        assert!(found[0].contains("xpui-modules.js") && found[0].contains("spicetifyApp0"), "the message names the file and the declaration: {found:?}");
+        let _ = std::fs::remove_dir_all(&root);
+    }
 }

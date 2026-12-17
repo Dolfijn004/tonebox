@@ -27,8 +27,6 @@ pub enum Origin {
     Spicetify,
     /// Installed from the Spicetify Marketplace.
     Marketplace,
-    /// Made by Tovie for this PC (spicetify-tovie).
-    Tovie,
     /// Written and carried by Tonebox.
     Tonebox,
 }
@@ -38,7 +36,6 @@ impl Origin {
         match self {
             Origin::Spicetify => "Spicetify",
             Origin::Marketplace => "Marketplace",
-            Origin::Tovie => "TOVIE",
             Origin::Tonebox => "Tonebox",
         }
     }
@@ -63,7 +60,7 @@ impl Controls {
         }
         match self {
             Controls::Here(t) => sentence("In Tonebox", t),
-            Controls::InSpotify(t) => sentence("In Spotify", t),
+            Controls::InSpotify(t) => format!("No Tonebox control. In Spotify: {}.", t.trim_end_matches('.')),
             Controls::Nothing => "No controls in Tonebox, and none in Spotify: it runs by itself.".to_string(),
         }
     }
@@ -160,20 +157,6 @@ pub const KNOWN: &[Known] = &[
         controls: Controls::Here("the switch on this row; you drive the player from WebNowPlaying on your desktop"),
     },
     Known {
-        file: "tovie-lean.js",
-        title: "TOVIE LEAN",
-        origin: Origin::Tovie,
-        summary: "Keeps Spotify's hidden page quiet: less drawing and less memory. Tonebox has its own Lean mode, so this mostly matters for Spotify's own window.",
-        controls: Controls::Nothing,
-    },
-    Known {
-        file: "tovie-prism.js",
-        title: "TOVIE PRISM",
-        origin: Origin::Tovie,
-        summary: "Gives the cover a colourful glow and extra effects in Spotify's window. Tonebox has the cover glow itself.",
-        controls: Controls::Nothing,
-    },
-    Known {
         file: "adblock.js",
         title: "adblockify",
         origin: Origin::Marketplace,
@@ -221,6 +204,16 @@ pub fn known(file: &str) -> Option<&'static Known> {
     KNOWN.iter().find(|k| k.file == file)
 }
 
+/// The Marketplace download link for an extension Tonebox knows by name, even before the
+/// Marketplace has installed it on this PC. The adblocker row needs it so a new person can press
+/// Install without first opening Spotify's Marketplace.
+pub fn marketplace_url(file: &str) -> Option<&'static str> {
+    match file {
+        "adblock.js" => Some("https://raw.githubusercontent.com/rxri/spicetify-extensions/main/adblock/adblock.js"),
+        _ => None,
+    }
+}
+
 /// What a row can be.
 #[derive(Clone, Copy, PartialEq, Eq, Debug)]
 pub enum State {
@@ -254,7 +247,8 @@ pub struct Row {
     pub notice: Option<&'static str>,
     /// The file on disk is the stock one, while Tonebox carries a better version.
     pub stale: bool,
-    /// Where the Marketplace took this file from, when it installed it there.
+    /// Where the Marketplace took this file from, when it installed it there, or the known
+    /// Marketplace link for a row that was never installed.
     pub url: Option<String>,
 }
 
@@ -288,9 +282,16 @@ impl Row {
     }
 }
 
+/// Old TOVIE files that are not part of Tonebox and are no longer shipped. If an old config still
+/// names one without its file, no dead "Not installed" row is shown for it.
+fn retired(file: &str) -> bool {
+    matches!(file, "tovie-lean.js" | "tovie-prism.js")
+}
+
 /// The list the page shows: every extension Tonebox knows, with its real state.
 pub fn rows(setup: &SpicetifySetup, live: &[String], urls: &BTreeMap<String, String>) -> Vec<Row> {
     fn row(file: &str, path: Option<PathBuf>, enabled: bool, listed: bool, description: &str, url: Option<String>) -> Row {
+        let url = url.or_else(|| marketplace_url(file).map(str::to_string));
         let k = known(file);
         let own = bundled(file);
         let stale = match (own, path.as_ref().and_then(|p| std::fs::read_to_string(p).ok())) {
@@ -329,6 +330,14 @@ pub fn rows(setup: &SpicetifySetup, live: &[String], urls: &BTreeMap<String, Str
             out.push(row(file, None, false, true, "", Some(url.clone())));
         }
     }
+    // The adblocker is offered to every person, even before the Marketplace has installed it on
+    // this PC: the Marketplace's own link is known, so Install can work.
+    for k in KNOWN {
+        if marketplace_url(k.file).is_some() && !out.iter().any(|r| r.file == k.file) {
+            out.push(row(k.file, None, false, false, "", None));
+        }
+    }
+    out.retain(|r| r.installed() || !retired(&r.file));
     out.sort_by_key(|r| (!r.attention(), !r.installed(), !r.enabled, r.title.to_lowercase()));
     out
 }
@@ -547,6 +556,32 @@ mod tests {
         assert!(note.contains("Spicetify Marketplace") && note.contains("you decide"), "the warning names the source and the choice");
     }
 
+    /// A new person does not have the Marketplace record yet. The adblocker row still appears with
+    /// Install, using the public link of the Marketplace extension, and Tonebox still carries no
+    /// adblocker of its own.
+    #[test]
+    fn the_adblocker_is_offered_before_the_marketplace_installed_it() {
+        let list = rows(&SpicetifySetup::default(), &[], &BTreeMap::new());
+        let row = list.iter().find(|r| r.file == "adblock.js").expect("the adblock row is there for a new person");
+        assert_eq!(row.state(), State::Missing);
+        assert!(!row.installed());
+        assert!(!row.bundled, "Tonebox does not carry an adblocker of its own");
+        assert!(row.fixable(), "Install must be offered");
+        assert_eq!(
+            row.url.as_deref(),
+            Some("https://raw.githubusercontent.com/rxri/spicetify-extensions/main/adblock/adblock.js"),
+            "the row uses the Marketplace extension's own link"
+        );
+        assert!(row.notice.is_some(), "the row still warns about the choice");
+        let v: Value = serde_json::from_str(ADBLOCK).unwrap();
+        let urls = urls_from_export(&v);
+        assert_eq!(
+            row.url.as_deref(),
+            urls.get("adblock.js").map(String::as_str),
+            "the fallback link is the same link the Marketplace records"
+        );
+    }
+
     /// The Marketplace alone can name an extension: its row offers Install even when Spicetify's
     /// config no longer lists it.
     #[test]
@@ -562,13 +597,26 @@ mod tests {
     /// A row with its file in place shows as installed, and its link (if any) is ignored.
     #[test]
     fn a_file_in_the_folder_shows_as_installed() {
-        let list = rows(&setup(&[("tovie-lean.js", true)]), &["tovie-lean.js".into()], &BTreeMap::new());
-        let row = list.iter().find(|r| r.file == "tovie-lean.js").expect("row");
+        let list = rows(&setup(&[("autoSkipVideo.js", true)]), &["autoSkipVideo.js".into()], &BTreeMap::new());
+        let row = list.iter().find(|r| r.file == "autoSkipVideo.js").expect("row");
         assert!(row.installed());
         assert_eq!(row.state(), State::On);
         assert!(!row.broken());
         assert!(!row.fixable());
-        assert!(row.summary.contains("less memory"), "the summary is on the row");
+        assert!(row.summary.contains("video"), "the summary is on the row");
+    }
+
+    /// The two old TOVIE files are gone from Spicetify's config and are not carried by Tonebox.
+    /// A stale config entry must not leave a dead "Not installed" row on the page.
+    #[test]
+    fn retired_tovie_files_do_not_leave_dead_rows() {
+        let mut s = SpicetifySetup::default();
+        s.extensions = vec![
+            Extension { file: "tovie-lean.js".into(), path: None, enabled_in_config: true, description: String::new() },
+            Extension { file: "tovie-prism.js".into(), path: None, enabled_in_config: true, description: String::new() },
+        ];
+        let list = rows(&s, &[], &BTreeMap::new());
+        assert!(list.iter().all(|r| r.file != "tovie-lean.js" && r.file != "tovie-prism.js"), "no dead rows for retired files");
     }
 
     /// The Install button writes the file, and the next look at the list says installed.
@@ -580,7 +628,8 @@ mod tests {
         assert!(p.exists() && p.ends_with("extra-tools.js"));
         assert_eq!(std::fs::read_to_string(&p).unwrap(), "// extra\n");
         let list = rows(&setup(&[("extra-tools.js", true)]), &["extra-tools.js".into()], &BTreeMap::new());
-        assert_eq!(list[0].state(), State::On);
+        let row = list.iter().find(|r| r.file == "extra-tools.js").expect("row");
+        assert_eq!(row.state(), State::On);
         let _ = std::fs::remove_dir_all(&dir);
     }
 
@@ -594,7 +643,8 @@ mod tests {
         assert!(!dir.join(file).exists());
         assert_eq!(remove(&dir, file), Ok(false), "a second Remove is harmless");
         let list = rows(&SpicetifySetup::default(), &[file.into()], &BTreeMap::new());
-        assert_eq!(list[0].state(), State::Missing);
+        let row = list.iter().find(|r| r.file == file).expect("row");
+        assert_eq!(row.state(), State::Missing);
         let _ = std::fs::remove_dir_all(&dir);
     }
 
@@ -634,7 +684,7 @@ mod tests {
     }
 
     /// Every named extension has a real title and an English summary, and the list covers the stock
-    /// set, both TOVIE files, the two Marketplace rows and our own adapter.
+    /// set, the two Marketplace rows and our own adapter.
     #[test]
     fn every_known_extension_has_a_title_and_an_english_summary() {
         for k in KNOWN {
@@ -642,8 +692,9 @@ mod tests {
             assert!(!k.title.is_empty(), "{} has a title", k.file);
             assert!(k.summary.len() > 30, "{} has a real summary", k.file);
             assert!(k.summary.ends_with('.'), "{} ends its summary with a full stop", k.file);
+            let line = k.controls.line();
             assert!(
-                !k.summary.contains(" het ") && !k.summary.contains(" van ") && !k.summary.contains(" je "),
+                !k.summary.contains(" het ") && !k.summary.contains(" van ") && !k.summary.contains(" je ") && !line.contains(" het ") && !line.contains(" van ") && !line.contains(" je "),
                 "{} is written in English, not Dutch",
                 k.file
             );
@@ -659,25 +710,24 @@ mod tests {
             "shuffle+.js",
             "trashbin.js",
             "webnowplaying.js",
-            "tovie-lean.js",
-            "tovie-prism.js",
             "adblock.js",
             "ai_band_blocker.js",
         ] {
             assert!(known(file).is_some(), "{file} is named");
         }
+        assert!(known("tovie-lean.js").is_none() && known("tovie-prism.js").is_none(), "retired files are not advertised");
         assert_eq!(known("webnowplaying.js").map(|k| k.origin), Some(Origin::Tonebox));
         assert_eq!(known("fullAppDisplay.js").map(|k| k.origin), Some(Origin::Tonebox));
     }
 
     /// Every named extension says where a person switches it. The five that own a switch inside
-    /// Spotify say so in their own words, so no row looks as if Tonebox could switch it.
+    /// Spotify say plainly that Tonebox has no control for them and where to look instead.
     #[test]
     fn every_known_extension_says_where_it_is_switched() {
         for k in KNOWN {
             let line = k.controls.line();
             assert!(
-                line.starts_with("In Tonebox:") || line.starts_with("In Spotify:") || line.starts_with("No controls in Tonebox"),
+                line.starts_with("In Tonebox:") || line.starts_with("No Tonebox control. In Spotify:") || line.starts_with("No controls in Tonebox"),
                 "{} says where it is switched: {line}",
                 k.file
             );
@@ -692,6 +742,7 @@ mod tests {
         ] {
             let controls = known(file).expect("named").controls;
             assert!(!controls.is_here(), "{file} is not switched from Tonebox");
+            assert!(controls.line().starts_with("No Tonebox control."), "{file} says Tonebox has no control: {}", controls.line());
             assert!(controls.line().contains(place), "{file} says where to look: {}", controls.line());
         }
         assert!(known("fullAppDisplay.js").expect("named").controls.is_here(), "Full App Display has its switch on its row");
@@ -737,12 +788,14 @@ mod tests {
         let mut s = setup(&[("webnowplaying.js", true)]);
         s.extensions[0].path = Some(dir.join("webnowplaying.js"));
         let list = rows(&s, &[], &BTreeMap::new());
-        assert!(list[0].stale, "the row knows its file is not Tonebox's version");
+        let row = list.iter().find(|r| r.file == "webnowplaying.js").expect("the WebNowPlaying row");
+        assert!(row.stale, "the row knows its file is not Tonebox's version");
         let _ = std::fs::remove_dir_all(&dir);
     }
 
     /// Our adapter is small, reconnects with a growing wait, and clears its timer: it must not become
     /// a loop that burns CPU when nothing listens.
+    /// This test checks the bundled text only, not JavaScript syntax or runtime behaviour.
     #[test]
     fn the_bundled_adapter_waits_between_tries() {
         assert!(WEB_NOWPLAYING.len() < 16_000, "the adapter stays small");
@@ -751,6 +804,31 @@ mod tests {
         assert!(WEB_NOWPLAYING.contains("clearTimeout(retry)"));
         assert!(WEB_NOWPLAYING.contains("window.__toneboxWebNowPlaying"));
         assert!(!WEB_NOWPLAYING.contains("reconnectAttempts +="), "the stock adapter's runaway counter is gone");
+    }
+
+    /// Runs `node --check` on both bundled scripts when Node is installed; without Node it does nothing.
+    #[test]
+    fn bundled_scripts_parse_when_node_is_available() {
+        let Ok(version) = std::process::Command::new("node").arg("--version").output() else {
+            return;
+        };
+        if !version.status.success() {
+            return;
+        }
+        for (name, js) in [
+            (crate::fullscreen::FILE, bundled(crate::fullscreen::FILE).expect("full app display")),
+            ("webnowplaying.js", WEB_NOWPLAYING),
+        ] {
+            let path = std::env::temp_dir().join(format!("tonebox-js-check-{}-{name}", std::process::id()));
+            std::fs::write(&path, js).expect("write temporary script");
+            let out = std::process::Command::new("node").arg("--check").arg(&path).output().expect("run node --check");
+            let _ = std::fs::remove_file(&path);
+            assert!(
+                out.status.success(),
+                "{name} does not parse: {}",
+                String::from_utf8_lossy(&out.stderr)
+            );
+        }
     }
 
     /// A file that appears in an Extensions folder moves the stamp, so the page and the buttons

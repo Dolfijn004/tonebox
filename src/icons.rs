@@ -78,8 +78,19 @@ pub fn paint(p: &Painter, rect: Rect, icon: Icon, color: Color32) {
             p.add(Shape::convex_polygon(pts(r, &[(0.25, 0.14), (0.86, 0.5), (0.25, 0.86)]), color, Stroke::NONE));
         }
         Icon::Pause => {
-            p.rect_filled(Rect::from_min_max(r.lerp_inside(vec2(0.22, 0.14)), r.lerp_inside(vec2(0.42, 0.86))), 1.5, color);
-            p.rect_filled(Rect::from_min_max(r.lerp_inside(vec2(0.58, 0.14)), r.lerp_inside(vec2(0.78, 0.86))), 1.5, color);
+            // Two straight bars on the device pixel grid. The old rounded bars fell on fractional
+            // pixels and rendered 2 vs 3 px wide at a zoom of 0.9, so they looked uneven.
+            let ppp = p.pixels_per_point();
+            let bar_px = ((w * 0.20) * ppp).round().max(2.0);
+            let gap_px = ((w * 0.16) * ppp).round().max(2.0);
+            let gap_px = gap_px + gap_px % 2.0;
+            let h_px = ((r.height() * 0.72) * ppp).round().max(4.0);
+            let total_px = bar_px * 2.0 + gap_px;
+            let left_px = (r.center().x * ppp - total_px / 2.0).round();
+            let top_px = (r.center().y * ppp - h_px / 2.0).round();
+            let bar = |x0: f32, x1: f32| Rect::from_min_max(pos2(x0 / ppp, top_px / ppp), pos2(x1 / ppp, (top_px + h_px) / ppp));
+            p.rect_filled(bar(left_px, left_px + bar_px), 0.0, color);
+            p.rect_filled(bar(left_px + bar_px + gap_px, left_px + total_px), 0.0, color);
         }
         Icon::Next | Icon::Prev => {
             let flip = |x: f32| if icon == Icon::Prev { 1.0 - x } else { x };
@@ -212,14 +223,22 @@ pub fn paint(p: &Painter, rect: Rect, icon: Icon, color: Color32) {
             p.line_segment([r.lerp_inside(vec2(0.58, 0.15)), r.lerp_inside(vec2(0.42, 0.85))], s);
         }
         Icon::Mic => {
-            let cap = Rect::from_min_max(r.lerp_inside(vec2(0.4, 0.08)), r.lerp_inside(vec2(0.6, 0.52)));
+            // Same 16 px box, centre and 0.14..0.86 vertical bounds as Next and Repeat, so the
+            // glyph sits on the row's baseline; the wider cradle matches their optical size.
+            let half = (s.width * 0.5) / w;
+            let (top, bottom) = (0.14 + half, 0.86 - half);
+            let cap = Rect::from_min_max(r.lerp_inside(vec2(0.36, top)), r.lerp_inside(vec2(0.64, 0.48)));
             p.rect_stroke(cap, w * 0.12, s, eframe::egui::StrokeKind::Middle);
-            p.line_segment([r.lerp_inside(vec2(0.24, 0.36)), r.lerp_inside(vec2(0.28, 0.5))], s);
-            p.line_segment([r.lerp_inside(vec2(0.28, 0.5)), r.lerp_inside(vec2(0.38, 0.62))], s);
-            p.line_segment([r.lerp_inside(vec2(0.76, 0.36)), r.lerp_inside(vec2(0.72, 0.5))], s);
-            p.line_segment([r.lerp_inside(vec2(0.72, 0.5)), r.lerp_inside(vec2(0.62, 0.62))], s);
-            p.line_segment([r.lerp_inside(vec2(0.5, 0.62)), r.lerp_inside(vec2(0.5, 0.84))], s);
-            p.line_segment([r.lerp_inside(vec2(0.34, 0.84)), r.lerp_inside(vec2(0.66, 0.84))], s);
+            let cradle_c = r.lerp_inside(vec2(0.5, 0.43));
+            let mut cradle = vec![r.lerp_inside(vec2(0.20, 0.32)), r.lerp_inside(vec2(0.20, 0.43))];
+            cradle.extend((0..=14).map(|i| {
+                let a = PI + (0.0 - PI) * i as f32 / 14.0;
+                cradle_c + vec2(a.cos() * w * 0.30, a.sin() * w * 0.27)
+            }));
+            cradle.push(r.lerp_inside(vec2(0.80, 0.32)));
+            p.add(Shape::line(cradle, s));
+            p.line_segment([r.lerp_inside(vec2(0.5, 0.70)), r.lerp_inside(vec2(0.5, bottom))], s);
+            p.line_segment([r.lerp_inside(vec2(0.36, bottom)), r.lerp_inside(vec2(0.64, bottom))], s);
         }
         Icon::Device => {
             // A screen with a speaker beside it.

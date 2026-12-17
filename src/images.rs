@@ -5,7 +5,7 @@ use std::collections::HashMap;
 use std::path::PathBuf;
 use std::sync::mpsc::{Receiver, Sender, channel};
 use std::sync::{Arc, Mutex};
-use std::time::{Duration, Instant};
+use std::time::Instant;
 
 use eframe::egui::{self, Color32, ColorImage, TextureHandle, TextureOptions};
 
@@ -17,20 +17,15 @@ pub enum Slot {
     Failed,
 }
 
-/// Covers kept as textures even when they're off screen (a long list scrolled through once used
-/// to keep every cover it showed, about 400 KB each).
+/// Covers kept as textures even when they're off screen. On Windows each held cover costs about
+/// 0.6 MB of committed driver memory; 120 holds the mosaic cards on Home plus several screens of
+/// art, while a cover let go comes back from the disk cache when shown again.
 const KEEP_COVERS: usize = 120;
-/// A cover not drawn for this long may be let go once more than KEEP_COVERS are held; it comes
-/// back from the disk cache when shown again.
-const UNUSED_FOR: Duration = Duration::from_secs(60);
-/// How often the cover cache is looked over.
-const SWEEP_EVERY: Duration = Duration::from_secs(15);
 
 pub struct Images {
     slots: HashMap<String, Slot>,
     /// When each cover was last drawn.
     used: HashMap<String, Instant>,
-    last_sweep: Instant,
     req: Sender<String>,
     done: Receiver<(String, Option<(ColorImage, Color32, ColorImage, [Color32; 3])>)>,
 }
@@ -156,11 +151,13 @@ impl Images {
                 })
                 .ok();
         }
-        Images { slots: HashMap::new(), used: HashMap::new(), last_sweep: Instant::now(), req, done }
+        Images { slots: HashMap::new(), used: HashMap::new(), req, done }
     }
 
     pub fn pump(&mut self, ctx: &egui::Context) {
+        let mut added = false;
         while let Ok((url, out)) = self.done.try_recv() {
+            let ready = out.is_some();
             let slot = match out {
                 Some((img, avg, blur, palette)) => Slot::Ready(
                     ctx.load_texture(&url, img, TextureOptions::LINEAR),
@@ -170,15 +167,19 @@ impl Images {
                 ),
                 None => Slot::Failed,
             };
+            if ready {
+                self.used.entry(url.clone()).or_insert_with(Instant::now);
+                added = true;
+            }
             self.slots.insert(url, slot);
         }
-        if self.last_sweep.elapsed() >= SWEEP_EVERY {
-            self.last_sweep = Instant::now();
+        if added {
             self.sweep();
         }
     }
 
-    /// Lets go of the covers that haven't been drawn for a while, oldest first, down to KEEP_COVERS.
+    /// Lets go of the least recently drawn covers down to KEEP_COVERS, so a burst of new pages
+    /// cannot hold hundreds of textures at once. A cover let go comes back from the disk cache.
     fn sweep(&mut self) {
         let ready = self.slots.values().filter(|s| matches!(s, Slot::Ready(..))).count();
         if ready <= KEEP_COVERS {
@@ -189,7 +190,6 @@ impl Images {
             .iter()
             .filter(|(_, s)| matches!(s, Slot::Ready(..)))
             .filter_map(|(u, _)| self.used.get(u).map(|t| (*t, u.clone())))
-            .filter(|(t, _)| t.elapsed() >= UNUSED_FOR)
             .collect();
         old.sort();
         for (_, url) in old.into_iter().take(ready - KEEP_COVERS) {
