@@ -147,3 +147,19 @@
   local HTTP server, dialog-cleanup helper, layout-independent tests); release build and
   installer build exit 0; 1440 px screenshot shows the wrapped subtitle, wrapped pills and
   clear card rows; v0.1.32 assets downloaded over HTTP 200 with matching SHA-256.
+
+## 2026-12-18 — Tonebox setup downloads: verify without the GitHub API
+
+- **Trigger:** `shared/player_setup.rs` must fetch the latest Spicetify or Marketplace release
+  and check the download before installing it.
+- **Next time:** resolve the tag from `https://github.com/<owner>/<repo>/releases/latest`
+  (GitHub redirects; no API rate limit), then read the published `sha256:` digest from
+  `https://github.com/<owner>/<repo>/releases/expanded_assets/<tag>` and compare it with
+  `Get-FileHash` before unpacking. For `SpotifySetup.exe`, use `Get-AuthenticodeSignature`
+  and require `Valid` plus signer `Spotify AB`. Have each PowerShell script print
+  `TONEBOX:<plain reason>` on failure, log the raw output to `%APPDATA%\tonebox\setup.log`,
+  and return only the plain line to the installer.
+- **Check:** the three `player_setup` scripts parsed and ran in a temp
+  `LOCALAPPDATA`/`APPDATA`/`TEMP` (Spotify download + signature, Spicetify zip + hash,
+  Marketplace zip + hash, bad URL gave `TONEBOX:` and exit 1); `tonebox-setup --check`
+  reported the player ready; 169 tests passed.
