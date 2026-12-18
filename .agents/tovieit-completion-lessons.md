@@ -101,3 +101,17 @@
   playing bar (title, artists, heart, info area) and queue row body/remove strip/gutter, outside
   click closing it, and Play next / Add to queue / Copy song link acting; the menu on the Next
   in queue card opens on its visible part. Live app and Spotify were not run.
+
+## 2026-12-18 — Tonebox 0.1.31 release: merge, bump, installer, asset check
+
+- **Trigger:** a fix PR is approved and Merlijn asks to publish the next Tonebox release.
+- **Next time:** merge the PR on GitHub, pull `main`, bump only the root `tonebox` package in
+  `Cargo.toml` and `Cargo.lock`, commit `chore(release): <version>` and push; the repo has no
+  `docs/release-<version>.md` for recent versions, so put the English changelog in the release
+  notes. Run `build-installer.ps1` (it writes `dist\Tonebox-Setup-<version>.exe` and
+  `.sha256`), then `gh release create v<version> --target main` with both files and the notes.
+  Pull the tag or check `git ls-remote` locally, and download both assets with `curl` to confirm
+  HTTP 200, equal size and the same SHA-256 as `dist`.
+- **Check:** PR #11 merged (`c39e4dc`), `b688891` is `chore(release): 0.1.31`, `cargo test` 154
+  passed, installer build exit 0, both v0.1.31 assets downloaded (HTTP 200) and the exe hash
+  matched `4d63bc7d…44eb`.
