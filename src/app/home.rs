@@ -4,14 +4,13 @@ impl TonApp {
     pub(super) fn header_gradient(&self, ui: &Ui, base: Color32, height: f32) {
         let rect = ui.max_rect();
         let top = Rect::from_min_size(rect.min, vec2(rect.width(), height));
-        let main = with_alpha(self.c("main"), 0.0);
+        let main = self.c("main");
+        let c0 = header_top(base, main, self.c("text"), self.c("subtext"));
         let mut mesh = egui::Mesh::default();
-        let c0 = mix(base, Color32::BLACK, 0.25);
-        let c1 = main;
-        mesh.colored_vertex(top.left_top(), with_alpha(c0, 0.85));
-        mesh.colored_vertex(top.right_top(), with_alpha(c0, 0.85));
-        mesh.colored_vertex(top.left_bottom(), c1);
-        mesh.colored_vertex(top.right_bottom(), c1);
+        mesh.colored_vertex(top.left_top(), c0);
+        mesh.colored_vertex(top.right_top(), c0);
+        mesh.colored_vertex(top.left_bottom(), with_alpha(main, 0.0));
+        mesh.colored_vertex(top.right_bottom(), with_alpha(main, 0.0));
         mesh.add_triangle(0, 1, 2);
         mesh.add_triangle(1, 2, 3);
         ui.painter().with_clip_rect(rect).add(egui::Shape::mesh(mesh));

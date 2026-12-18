@@ -57,8 +57,7 @@ impl TonApp {
         if !engine::quit(self.port) {
             engine::stop_unconnected();
         }
-        self.start_after_apply = true;
-        self.run_cli_wait(extensions::repair_steps(), "Repairing Spicetify", Duration::from_secs(3), true);
+        self.run_cli_wait(extensions::repair_steps(), "Repairing Spicetify", Duration::from_secs(3), true, true);
     }
 
     /// Checks Spotify's patched page after every `spicetify apply`. The known fault is a repeated
@@ -94,7 +93,7 @@ impl TonApp {
         let sub = self.c("subtext");
         ui.add_space(ui.available_height() * 0.18);
         ui.vertical_centered(|ui| {
-            ui.set_max_width(560.0);
+            ui.set_max_width(ui.available_width().min(560.0));
             let (r, _) = ui.allocate_exact_size(Vec2::splat(72.0), Sense::hover());
             ui.painter().circle_filled(r.center(), 36.0, self.c("main-elevated"));
             icons::paint(ui.painter(), Rect::from_center_size(r.center(), Vec2::splat(30.0)), Icon::Play, self.c("accent"));
@@ -135,7 +134,7 @@ impl TonApp {
             };
             ui.label(egui::RichText::new(title).font(bold(28.0)).color(text));
             ui.add_space(8.0);
-            ui.label(egui::RichText::new(body).font(regular(15.0)).color(sub));
+            ui.add(egui::Label::new(egui::RichText::new(body).font(regular(15.0)).color(sub)).wrap());
             ui.add_space(12.0);
             if pill(ui, "Send logs to GitHub", self.c("main-elevated"), text, None)
                 .on_hover_text("Open the built-in log reporter to send an AI-ready GitHub Issue")
@@ -373,17 +372,17 @@ impl TonApp {
     /// Spotify is closed first, because patching its files while it runs or starts leaves the
     /// running page without Spicetify.
     pub(super) fn apply_after_update(&mut self) {
-        self.start_after_apply = true;
-        self.run_cli_wait(vec![extensions::apply_command()], "spicetify apply", Duration::ZERO, true);
+        self.run_cli_wait(vec![extensions::apply_command()], "spicetify apply", Duration::ZERO, true, true);
     }
 
     pub(super) fn run_cli(&mut self, args: Vec<Vec<String>>, label: &str) {
-        self.run_cli_wait(args, label, Duration::ZERO, false);
+        self.run_cli_wait(args, label, Duration::ZERO, false, false);
     }
 
     /// The same, after a wait, and with Spotify closed first: a repair writes Spotify's own files,
-    /// and Spicetify cannot do that while that window is open.
-    pub(super) fn run_cli_wait(&mut self, args: Vec<Vec<String>>, label: &str, wait: Duration, close_engine: bool) {
+    /// and Spicetify cannot do that while that window is open. With `start_after`, a successful run
+    /// starts Spotify hidden again; a failed run drops the flag and leaves it closed.
+    pub(super) fn run_cli_wait(&mut self, args: Vec<Vec<String>>, label: &str, wait: Duration, close_engine: bool, start_after: bool) {
         let Some(cli) = self.setup.cli.clone() else {
             self.notify("The spicetify command wasn't found.");
             return;
@@ -393,6 +392,7 @@ impl TonApp {
             self.notify(format!("{label}: wait for the running spicetify command"));
             return;
         }
+        self.start_after_apply = start_after;
         let out = self.cli_out.clone();
         let busy = self.cli_busy.clone();
         let label = label.to_string();
@@ -462,7 +462,7 @@ impl TonApp {
                     }
                 }
             }
-            *out.lock().unwrap() = Some(if ok { format!("{label}: done") } else { format!("{label} failed: {failure}") });
+            *out.lock().unwrap() = Some((ok, if ok { format!("{label}: done") } else { format!("{label} failed: {failure}") }));
             busy.store(false, Ordering::SeqCst);
         });
     }

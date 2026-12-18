@@ -92,6 +92,26 @@ fn text_stays_readable_on_every_theme() {
 }
 
 #[test]
+fn header_text_stays_readable_on_every_theme() {
+    for t in all() {
+        let main = t.color("main");
+        let text = t.color("text");
+        let sub = t.color("subtext");
+        let accent = t.color("accent");
+        // Pages tint the header with the accent, home mixes it with the window, and the glow from a
+        // cover can be any colour. Every case has to stay readable.
+        let bases = [accent, crate::ui_kit::mix(accent, main, 0.45), eframe::egui::Color32::WHITE, eframe::egui::Color32::BLACK, eframe::egui::Color32::from_rgb(255, 0, 255)];
+        for base in bases {
+            let top = crate::ui_kit::header_top(base, main, text, sub);
+            let tr = contrast(text, top);
+            let sr = contrast(sub, top);
+            assert!(tr >= 4.5, "{}: header text on {base:?} is {tr:.2}:1, below 4.5", t.name);
+            assert!(sr >= 3.0, "{}: header subtext on {base:?} is {sr:.2}:1, below 3.0", t.name);
+        }
+    }
+}
+
+#[test]
 fn every_theme_has_its_own_shape() {
     for t in all() {
         let sh = shape(t.name);

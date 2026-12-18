@@ -134,6 +134,28 @@ pub struct Track {
     pub explicit: bool,
 }
 
+impl Track {
+    /// The playing song as a track for the song menu and drag: the album and the artists come
+    /// along, so the menu offers the same actions as a row in a list.
+    pub fn playing(s: &PlayerState) -> Track {
+        Track {
+            uri: s.uri.clone(),
+            name: if s.ad { "Advertisement".into() } else { s.name.clone() },
+            artists: s.artists.clone(),
+            album: s.album.clone(),
+            img: if s.ad { String::new() } else { s.img.clone() },
+            ..Default::default()
+        }
+    }
+}
+
+/// The public Spotify link for a track or an episode, as the song menu and Ctrl+C copy it.
+pub fn song_link(uri: &str) -> String {
+    let kind = if uri.starts_with("spotify:episode:") { "episode" } else { "track" };
+    let id = uri.rsplit(':').next().unwrap_or("");
+    format!("https://open.spotify.com/{kind}/{id}")
+}
+
 #[derive(Clone, Debug, Default, Deserialize, Serialize)]
 pub struct Collection {
     #[serde(default)]
@@ -968,5 +990,36 @@ mod tests {
         assert!(engine_is_broken(BROKEN_AFTER + 500));
         // An engine that answered before is noticed sooner: it answers every read.
         assert!(BROKEN_AFTER_STATE < BROKEN_AFTER);
+    }
+
+    #[test]
+    fn a_song_link_names_tracks_and_episodes() {
+        assert_eq!(
+            song_link("spotify:track:0e5YM3VWkSrEy0Jz6AN0X3"),
+            "https://open.spotify.com/track/0e5YM3VWkSrEy0Jz6AN0X3"
+        );
+        assert_eq!(
+            song_link("spotify:episode:512ojhOuo1ktJprKbVcKyQ"),
+            "https://open.spotify.com/episode/512ojhOuo1ktJprKbVcKyQ"
+        );
+    }
+
+    #[test]
+    fn the_playing_track_carries_its_album_for_the_song_menu() {
+        let state = PlayerState {
+            uri: "spotify:track:0e5YM3VWkSrEy0Jz6AN0X3".into(),
+            name: "Yume wo Oikakete".into(),
+            artists: vec![Named { name: "Yoshihisa Hirano".into(), uri: "spotify:artist:1".into() }],
+            album: Named { name: "HUNTER x HUNTER".into(), uri: "spotify:album:9".into() },
+            img: "cover".into(),
+            ..Default::default()
+        };
+        let t = Track::playing(&state);
+        assert_eq!(t.album.uri, "spotify:album:9");
+        assert_eq!(t.artists.len(), 1);
+        let ad = PlayerState { ad: true, uri: "spotify:ad:1".into(), ..Default::default() };
+        let t = Track::playing(&ad);
+        assert_eq!(t.name, "Advertisement");
+        assert!(t.img.is_empty());
     }
 }

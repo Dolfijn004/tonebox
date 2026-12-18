@@ -28,9 +28,7 @@ pub enum Icon {
     Sliders,
     Check,
     NowPlaying,
-    Dots,
     Pin,
-    Window,
     /// </> : the person's own CSS and JavaScript.
     Code,
     /// Bug / diagnostics icon for the one-click GitHub log reporter.
@@ -203,17 +201,8 @@ pub fn paint(p: &Painter, rect: Rect, icon: Icon, color: Color32) {
             p.rect_stroke(Rect::from_min_max(r.lerp_inside(vec2(0.08, 0.14)), r.lerp_inside(vec2(0.92, 0.86))), 2.0, s, eframe::egui::StrokeKind::Middle);
             p.rect_filled(Rect::from_min_max(r.lerp_inside(vec2(0.56, 0.28)), r.lerp_inside(vec2(0.8, 0.72))), 1.0, color);
         }
-        Icon::Dots => {
-            for x in [0.2, 0.5, 0.8] {
-                p.circle_filled(r.lerp_inside(vec2(x, 0.5)), w * 0.08, color);
-            }
-        }
         Icon::Pin => {
             p.add(Shape::convex_polygon(pts(r, &[(0.5, 0.95), (0.25, 0.5), (0.35, 0.1), (0.65, 0.1), (0.75, 0.5)]), color, Stroke::NONE));
-        }
-        Icon::Window => {
-            p.rect_stroke(Rect::from_min_max(r.lerp_inside(vec2(0.1, 0.18)), r.lerp_inside(vec2(0.9, 0.82))), 2.0, s, eframe::egui::StrokeKind::Middle);
-            p.line_segment([r.lerp_inside(vec2(0.1, 0.36)), r.lerp_inside(vec2(0.9, 0.36))], s);
         }
         Icon::Code => {
             p.line_segment([r.lerp_inside(vec2(0.3, 0.25)), r.lerp_inside(vec2(0.08, 0.5))], s);

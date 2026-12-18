@@ -19,7 +19,6 @@ pub const GITHUB_REPO: &str = "GekkeTovie/tonebox";
 
 #[derive(Clone, Debug)]
 pub struct ReleaseInfo {
-    pub tag_name: String,
     pub version: String,
     pub title: String,
     pub changelog: String,
@@ -112,29 +111,27 @@ pub fn parse_sha256_file(text: &str) -> Option<String> {
     }
 }
 
-/// The release body is Markdown for GitHub; the update window draws plain text.
-pub fn plain_changelog(body: &str) -> String {
-    let mut out: Vec<String> = Vec::new();
-    for raw in body.lines() {
-        let mut t = raw.trim().to_string();
-        while t.starts_with('#') {
-            t = t.trim_start_matches('#').trim_start().to_string();
-        }
-        if t.starts_with("- ") || t.starts_with("* ") {
-            t = format!("\u{2022} {}", &t[2..]);
-        }
-        let line = t.replace("**", "").replace('`', "");
-        if line.is_empty() {
-            if out.last().is_none_or(|l: &String| l.is_empty()) {
-                continue;
-            }
-        }
-        out.push(line);
+/// The checksum the installer must match. A missing, unreadable or malformed `.sha256` stops the
+/// update before the installer is downloaded or started.
+fn checksum_from_response(status: u16, body: &str) -> Result<String, String> {
+    if status != 200 {
+        return Err(format!(
+            "The update checksum file is missing (HTTP {status}), so Tonebox did not download or install the update. Try again later."
+        ));
     }
-    while out.last().is_some_and(|l| l.is_empty()) {
-        out.pop();
+    parse_sha256_file(body).ok_or_else(|| {
+        "The update checksum file is not valid, so Tonebox did not download or install the update. Try again later.".to_string()
+    })
+}
+
+/// Why a finished download is incomplete, or `None` when its size matches what was declared.
+fn download_size_problem(written: u64, declared: Option<u64>) -> Option<String> {
+    let want = declared.filter(|n| *n > 0)?;
+    if written == want {
+        None
+    } else {
+        Some(format!("Incomplete download ({written} of {want} bytes)."))
     }
-    out.join("\n")
 }
 
 pub fn spawn_check(ctx: egui::Context, manual: bool) -> Arc<Mutex<Option<CheckResult>>> {
@@ -384,7 +381,6 @@ fn check_latest_blocking() -> CheckOutcome {
     let installer_name = format!("Tonebox-Setup-{version}.exe");
     let installer_url = format!("https://github.com/{GITHUB_REPO}/releases/download/{tag}/{installer_name}");
     let info = ReleaseInfo {
-        tag_name: tag,
         version,
         title,
         changelog,
@@ -480,23 +476,25 @@ fn download_and_verify_blocking(
             .build(),
     );
 
-    let expected_sha = if let Some(sha_url) = release.sha256_url.as_deref() {
-        if let Ok(r) = agent
-            .get(sha_url)
-            .header("User-Agent", &format!("Tonebox/{CURRENT_VERSION}"))
-            .call()
-        {
-            if r.status().as_u16() == 200 {
-                r.into_body().read_to_string().ok().and_then(|s| parse_sha256_file(&s))
-            } else {
-                None
-            }
-        } else {
-            None
-        }
+    let sha_url = release.sha256_url.as_deref().ok_or_else(|| {
+        "This release has no checksum file, so Tonebox did not download or install the update. Try again later.".to_string()
+    })?;
+    let r = agent
+        .get(sha_url)
+        .header("User-Agent", &format!("Tonebox/{CURRENT_VERSION}"))
+        .call()
+        .map_err(|e| {
+            format!("Could not download the update checksum ({e}), so Tonebox did not download or install the update. Try again later.")
+        })?;
+    let sha_status = r.status().as_u16();
+    let sha_body = if sha_status == 200 {
+        r.into_body().read_to_string().map_err(|e| {
+            format!("Could not read the update checksum ({e}), so Tonebox did not download or install the update. Try again later.")
+        })?
     } else {
-        None
+        String::new()
     };
+    let expected_sha = checksum_from_response(sha_status, &sha_body)?;
 
     let resp = agent
         .get(url)
@@ -510,6 +508,7 @@ fn download_and_verify_blocking(
         return Err(format!("Download failed with HTTP {status}."));
     }
 
+    let mut declared_size = if release.installer_size > 0 { Some(release.installer_size) } else { None };
     if let Some(cl) = resp
         .headers()
         .get("content-length")
@@ -517,6 +516,7 @@ fn download_and_verify_blocking(
         .and_then(|s| s.trim().parse::<u64>().ok())
     {
         if cl > 0 {
+            declared_size.get_or_insert(cl);
             if let Ok(mut g) = state.lock() {
                 g.total = cl;
             }
@@ -564,28 +564,23 @@ fn download_and_verify_blocking(
         let _ = fs::remove_file(&part);
         return Err("Downloaded installer file was empty.".into());
     }
-    if release.installer_size > 0 && written != release.installer_size {
+    if let Some(problem) = download_size_problem(written, declared_size) {
         let _ = fs::remove_file(&part);
-        return Err(format!(
-            "Incomplete download ({written} of {} bytes).",
-            release.installer_size
-        ));
+        return Err(problem);
     }
 
-    if let Some(expected) = expected_sha {
-        if let Ok(mut g) = state.lock() {
-            g.phase = "Verifying SHA-256 checksum…".into();
-        }
-        ctx.request_repaint();
-        let actual = hasher.finalize_hex();
-        if actual != expected {
-            let _ = fs::remove_file(&part);
-            return Err(format!(
-                "SHA-256 mismatch! Expected {}, got {}.",
-                &expected[..12],
-                &actual[..12]
-            ));
-        }
+    if let Ok(mut g) = state.lock() {
+        g.phase = "Verifying SHA-256 checksum…".into();
+    }
+    ctx.request_repaint();
+    let actual = hasher.finalize_hex();
+    if actual != expected_sha {
+        let _ = fs::remove_file(&part);
+        return Err(format!(
+            "SHA-256 mismatch! Expected {}, got {}.",
+            &expected_sha[..12],
+            &actual[..12]
+        ));
     }
 
     let _ = fs::remove_file(&dest);
@@ -806,15 +801,6 @@ mod tests {
     }
 
     #[test]
-    fn the_changelog_reads_as_plain_text() {
-        let body = "## Wat er nieuw is\n\n**Een eigen titelbalk**\n- Een\n- Twee\n\n\n- Drie\n";
-        assert_eq!(
-            plain_changelog(body),
-            "Wat er nieuw is\n\nEen eigen titelbalk\n\u{2022} Een\n\u{2022} Twee\n\n\u{2022} Drie"
-        );
-    }
-
-    #[test]
     fn sha256_matches_nist_vectors() {
         let hash = |msg: &[u8]| {
             let mut s = Sha256::new();
@@ -838,5 +824,24 @@ mod tests {
             parse_sha256_file("D13F91AC2D1CA187312810575F04FBE3110BE5DE283138131ACDB15C105CF5E6  Tonebox-Setup-0.1.0.exe\n").as_deref(),
             Some("d13f91ac2d1ca187312810575f04fbe3110be5de283138131acdb15c105cf5e6")
         );
+    }
+
+    #[test]
+    fn a_missing_or_bad_checksum_stops_the_update() {
+        let good = "D13F91AC2D1CA187312810575F04FBE3110BE5DE283138131ACDB15C105CF5E6  Tonebox-Setup-0.1.0.exe\n";
+        assert!(checksum_from_response(200, good).is_ok());
+        for (status, body) in [(404, ""), (500, good), (200, ""), (200, "not a checksum")] {
+            let err = checksum_from_response(status, body).expect_err("must fail closed");
+            assert!(err.contains("did not download or install"), "{err}");
+        }
+    }
+
+    #[test]
+    fn a_short_download_is_an_error() {
+        assert_eq!(download_size_problem(100, Some(100)), None);
+        assert_eq!(download_size_problem(100, None), None);
+        assert_eq!(download_size_problem(100, Some(0)), None);
+        assert!(download_size_problem(99, Some(100)).unwrap().contains("99 of 100"));
+        assert!(download_size_problem(101, Some(100)).unwrap().contains("101 of 100"));
     }
 }

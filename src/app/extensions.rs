@@ -138,7 +138,7 @@ impl TonApp {
                 ui.add_space(pad);
                 let cli = self.setup.cli.is_some();
                 if pill(ui, if self.cli_busy.load(Ordering::SeqCst) { "Working…" } else { "Apply changes to Spotify" }, self.c("button"), on(self.c("button")), None)
-                    .on_hover_text("Runs `spicetify apply`; Spotify restarts and Tonebox reconnects by itself.")
+                    .on_hover_text("Runs `spicetify apply`. Spotify uses the change the next time it starts; it does not restart by itself.")
                     .clicked()
                 {
                     self.run_cli(vec![extensions::apply_command()], "spicetify apply");
@@ -227,7 +227,7 @@ impl TonApp {
                                 ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
                                     if r.stale {
                                         let resp = pill(ui, if ext_busy { "Updating…" } else { "Update" }, accent, on(accent), None)
-                                            .on_hover_text("Writes Tonebox's own version over this file and restarts Spotify");
+                                            .on_hover_text("Writes Tonebox's own version over this file and runs spicetify apply. Spotify uses the new file when it next starts.");
                                         if resp.clicked() && !ext_busy {
                                             install = Some((r.file.clone(), r.url.clone()));
                                         }
@@ -236,7 +236,7 @@ impl TonApp {
                                         let label = if confirm { "Click again: remove" } else { "Remove" };
                                         let fg = if confirm { error } else { text };
                                         if pill(ui, label, Color32::TRANSPARENT, fg, Some(sub))
-                                            .on_hover_text("Takes it out of Spicetify's list and runs spicetify apply. Its file is deleted only when Tonebox or the Marketplace can put it back.")
+                                            .on_hover_text("Takes it out of Spicetify's list and runs spicetify apply. Spotify uses it when it next starts. Its file is deleted only when Tonebox or the Marketplace can put it back.")
                                             .clicked()
                                         {
                                             remove = Some((r.file.clone(), r.url.clone()));
@@ -245,9 +245,9 @@ impl TonApp {
                                         let label = if ext_busy { "Installing…" } else { "Install" };
                                         let resp = pill(ui, label, accent, on(accent), None);
                                         let resp = if r.bundled {
-                                            resp.on_hover_text("Writes Tonebox's own file, adds it to Spicetify and runs spicetify apply")
+                                            resp.on_hover_text("Writes Tonebox's own file, adds it to Spicetify and runs spicetify apply. Spotify uses it when it next starts.")
                                         } else {
-                                            resp.on_hover_text("Downloads it from the Marketplace link, adds it to Spicetify and runs spicetify apply")
+                                            resp.on_hover_text("Downloads it from the Marketplace link, adds it to Spicetify and runs spicetify apply. Spotify uses it when it next starts.")
                                         };
                                         if resp.clicked() && !ext_busy {
                                             install = Some((r.file.clone(), r.url.clone()));
@@ -264,7 +264,7 @@ impl TonApp {
                                     }
                                     if r.installed() {
                                         let can_toggle = self.setup.cli.is_some();
-                                        if let Some(next) = switch(ui, r.enabled, can_toggle, accent, sub, "Turn on in Spicetify's config", "Turn off in Spicetify's config") {
+                                        if let Some(next) = switch(ui, r.enabled, can_toggle, accent, sub, "Turn on in Spicetify's config; Spotify picks it up when it next starts", "Turn off in Spicetify's config; Spotify picks it up when it next starts") {
                                             toggles.push((r.file.clone(), next));
                                         }
                                     }

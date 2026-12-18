@@ -363,8 +363,8 @@ fn themes(app: &mut TonApp, ui: &mut Ui, ctx: &egui::Context, text: Color32, sub
                 }
                 let active = current == t.name;
                 p.rect_stroke(r, outer, Stroke::new(if active { 2.0 } else { 1.0 }, if active { accent } else if resp.hovered() { text } else { with_alpha(sub, 0.4) }), StrokeKind::Inside);
-                text_clip(p, pos2(r.left() + 10.0, r.top() + 36.0), Align2::LEFT_CENTER, t.name, bold(13.0), t.color("text"), 110.0);
-                text_clip(p, pos2(r.left() + 10.0, r.top() + 51.0), Align2::LEFT_CENTER, t.origin, regular(10.0), t.color("subtext"), 110.0);
+                text_clip(p, pos2(r.left() + 10.0, r.top() + 36.0), Align2::LEFT_CENTER, t.name, bold(13.0), t.color("text"), r.width() - 20.0);
+                text_clip(p, pos2(r.left() + 10.0, r.top() + 51.0), Align2::LEFT_CENTER, t.origin, regular(10.0), t.color("subtext"), r.width() - 20.0);
                 if resp.on_hover_text(format!("Use {}\n{}", t.name, t.origin)).clicked() {
                     app.settings.builtin = t.name.to_string();
                     app.settings.follow_spicetify = false;

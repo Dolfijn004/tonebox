@@ -69,7 +69,7 @@ impl TonApp {
             let title = if st.ad { "Advertisement".to_string() } else { st.name.clone() };
             let tr = text_clip(&p, pos2(tx, left.center().y - 1.0), Align2::LEFT_BOTTOM, &title, regular(14.0), text, tw);
             // The cover and the title can be dragged onto a playlist, as in Spotify.
-            let playing = Track { uri: st.uri.clone(), name: st.name.clone(), artists: st.artists.clone(), ..Default::default() };
+            let playing = Track::playing(&st);
             // The whole song block (cover, title, artists, like) opens the song menu on right-click.
             if !st.ad && (st.uri.starts_with("spotify:track:") || st.uri.starts_with("spotify:episode:")) {
                 let info = Rect::from_min_size(left.min, vec2(left_w, rect.height()));

@@ -70,10 +70,43 @@ pub fn mix(a: Color32, b: Color32, t: f32) -> Color32 {
     Color32::from_rgba_unmultiplied(l(a.r(), b.r()), l(a.g(), b.g()), l(a.b(), b.b()), l(a.a(), b.a()))
 }
 
-/// Readable text colour on top of `bg`.
+/// Readable text colour on top of `bg`: whichever of the two text colours has the higher WCAG
+/// contrast against it.
 pub fn on(bg: Color32) -> Color32 {
-    let lum = 0.299 * bg.r() as f32 + 0.587 * bg.g() as f32 + 0.114 * bg.b() as f32;
-    if lum > 150.0 { Color32::from_rgb(18, 14, 10) } else { Color32::WHITE }
+    let dark = Color32::from_rgb(18, 14, 10);
+    if crate::fullscreen::contrast(dark, bg) >= crate::fullscreen::contrast(Color32::WHITE, bg) { dark } else { Color32::WHITE }
+}
+
+/// The colour at the top of a page header: the accent mixed into the window and taken down until
+/// the theme's `text` (4.5:1) and `subtext` (3:1) keep a readable contrast on it.
+pub fn header_top(base: Color32, main: Color32, text: Color32, sub: Color32) -> Color32 {
+    let tint = mix(base, Color32::BLACK, 0.25);
+    let mut a = 0.85f32;
+    loop {
+        let c = mix(main, tint, a);
+        if (crate::fullscreen::contrast(text, c) >= 4.5 && crate::fullscreen::contrast(sub, c) >= 3.0) || a <= 0.0 {
+            return c;
+        }
+        a = (a - 0.05).max(0.0);
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn on_picks_the_text_colour_with_the_higher_contrast() {
+        let dark = Color32::from_rgb(18, 14, 10);
+        for bg in [Color32::BLACK, Color32::from_rgb(10, 14, 20), Color32::from_rgb(194, 217, 53), Color32::from_rgb(240, 240, 240), Color32::WHITE, Color32::from_rgb(120, 120, 120)] {
+            let picked = on(bg);
+            let other = if picked == dark { Color32::WHITE } else { dark };
+            assert_eq!(picked, if crate::fullscreen::contrast(dark, bg) >= crate::fullscreen::contrast(Color32::WHITE, bg) { dark } else { Color32::WHITE });
+            assert!(crate::fullscreen::contrast(picked, bg) >= crate::fullscreen::contrast(other, bg), "{bg:?}");
+        }
+        assert_eq!(on(Color32::from_rgb(194, 217, 53)), dark);
+        assert_eq!(on(Color32::from_rgb(10, 14, 20)), Color32::WHITE);
+    }
 }
 
 /// Cover art: one image, or a 2x2 mosaic when the URL lists four ("a|b|c|d").

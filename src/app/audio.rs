@@ -6,7 +6,6 @@
 
 use std::path::PathBuf;
 use std::sync::Mutex;
-use std::sync::atomic::{AtomicBool, Ordering};
 use std::time::SystemTime;
 
 use super::*;
@@ -23,8 +22,18 @@ const QUALITY: &[(u8, &str, &str)] = &[
 /// How long a crossfade may be, in seconds.
 const CROSSFADE_MAX_S: f32 = 12.0;
 
-/// The "clear app data" button waits for a second click; that is kept between frames here.
-static CLEAR_ARMED: AtomicBool = AtomicBool::new(false);
+/// The "clear app data" button waits for a second click within this time; that is kept here.
+const CLEAR_CONFIRM: Duration = Duration::from_secs(6);
+static CLEAR_ARMED: Mutex<Option<Instant>> = Mutex::new(None);
+
+fn still_armed(armed_at: Option<Instant>, now: Instant) -> bool {
+    armed_at.is_some_and(|t| now.duration_since(t) < CLEAR_CONFIRM)
+}
+
+/// Leaving the page takes the armed state away, so the next visit starts with one click.
+pub(super) fn disarm_clear() {
+    *CLEAR_ARMED.lock().unwrap() = None;
+}
 
 /// Spotify's own preferences file, as text lines. Only the keys the page owns are changed.
 #[derive(Clone, Default, PartialEq, Debug)]
@@ -239,7 +248,7 @@ pub fn page(app: &mut TonApp, ui: &mut Ui) {
                 });
                 ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
                     let on = prefs.flag("audio.normalize_v2").unwrap_or(false);
-                    if let Some(next) = switch(ui, on, true, accent, sub, "Turn on in Spicetify's config", "Turn off in Spicetify's config") {
+                    if let Some(next) = switch(ui, on, true, accent, sub, "Turn on in Spotify's preferences file", "Turn off in Spotify's preferences file") {
                         prefs.set("audio.normalize_v2", if next { "true" } else { "false" });
                         changed = true;
                     }
@@ -259,7 +268,7 @@ pub fn page(app: &mut TonApp, ui: &mut Ui) {
                     ui.label(egui::RichText::new(format!("{} · keys audio.crossfade_v2, audio.crossfade.time_v2", where_line())).font(regular(12.0)).color(sub));
                 });
                 ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
-                    if let Some(next) = switch(ui, fade_on, true, accent, sub, "Turn on in Spicetify's config", "Turn off in Spicetify's config") {
+                    if let Some(next) = switch(ui, fade_on, true, accent, sub, "Turn on in Spotify's preferences file", "Turn off in Spotify's preferences file") {
                         prefs.set("audio.crossfade_v2", if next { "true" } else { "false" });
                         if next {
                             prefs.set("audio.crossfade.time_v2", &format!("{}", (fade_s.max(1.0) * 1000.0) as u32));
@@ -325,7 +334,8 @@ pub fn page(app: &mut TonApp, ui: &mut Ui) {
                     ui.add(egui::Label::new(egui::RichText::new(note).font(regular(12.0)).color(sub)).wrap());
                 });
                 ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
-                    let armed = CLEAR_ARMED.load(Ordering::SeqCst);
+                    let now = Instant::now();
+                    let armed = still_armed(*CLEAR_ARMED.lock().unwrap(), now);
                     let label = if armed { "Click again to clear" } else { "Clear app data" };
                     let resp = if armed {
                         pill(ui, label, error, on(error), None)
@@ -334,13 +344,13 @@ pub fn page(app: &mut TonApp, ui: &mut Ui) {
                     };
                     if resp.clicked() {
                         if armed {
-                            CLEAR_ARMED.store(false, Ordering::SeqCst);
+                            *CLEAR_ARMED.lock().unwrap() = None;
                             match clear_app_data() {
                                 Ok(before) => app.notify(format!("Cleared {} of app data. Tonebox keeps playing and fills it again.", size_text(before))),
                                 Err(e) => app.notify(e),
                             }
                         } else {
-                            CLEAR_ARMED.store(true, Ordering::SeqCst);
+                            *CLEAR_ARMED.lock().unwrap() = Some(now);
                         }
                     }
                 });
@@ -465,5 +475,14 @@ mod tests {
         let p = Prefs::parse("");
         assert!(p.get("audio.normalize_v2").is_none());
         assert_eq!(p.text(), "\n");
+    }
+
+    #[test]
+    fn the_clear_button_disarms_after_a_while() {
+        let now = Instant::now();
+        assert!(!still_armed(None, now));
+        assert!(still_armed(Some(now), now));
+        assert!(still_armed(Some(now - CLEAR_CONFIRM + Duration::from_millis(1)), now));
+        assert!(!still_armed(Some(now - CLEAR_CONFIRM), now));
     }
 }

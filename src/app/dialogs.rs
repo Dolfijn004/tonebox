@@ -60,6 +60,8 @@ impl TonApp {
         let sub = self.c("subtext");
         let card = self.c("main-elevated");
         let accent = self.c("button");
+        let error_col = self.c("notification-error");
+        let update_error = self.update_error.clone();
         let mut close = false;
         let mut start_dl = false;
         let mut skip_ver = false;
@@ -98,6 +100,10 @@ impl TonApp {
                     });
                 } else {
                     ui.add(egui::Label::new(egui::RichText::new("Downloads Tonebox Setup from GitHub, verifies its SHA-256 checksum, and runs the installer.").font(regular(12.0)).color(sub)).wrap());
+                    if let Some(err) = update_error {
+                        ui.add_space(8.0);
+                        ui.add(egui::Label::new(egui::RichText::new(err).font(regular(13.0)).color(error_col)).wrap());
+                    }
                     ui.add_space(16.0);
                     ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
                         ui.spacing_mut().item_spacing.x = 10.0;
@@ -133,6 +139,7 @@ impl TonApp {
         }
         if start_dl {
             self.update_setup_launched = false;
+            self.update_error = None;
             self.update_download = Some(updater::spawn_download_and_verify(ctx.clone(), rel.clone()));
         }
         if skip_ver {

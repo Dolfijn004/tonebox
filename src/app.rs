@@ -367,7 +367,9 @@ pub struct TonApp {
     seek_drag: Option<f32>,
     vol_drag: Option<(f32, Instant)>,
     selected: Option<String>,
-    cli_out: Arc<Mutex<Option<String>>>,
+    /// `(ok, line)`: whether every step of the last Spicetify command worked, and the line to show.
+    cli_out: Arc<Mutex<Option<(bool, String)>>>,
+
     cli_busy: Arc<AtomicBool>,
     /// The last spicetify command included `apply`, so its result gets a page check.
     cli_apply: Arc<AtomicBool>,
@@ -385,7 +387,6 @@ pub struct TonApp {
     engine_owned: bool,
     /// Keep hiding Spotify's windows until then (they appear a moment after it starts).
     hide_until: Option<Instant>,
-    last_hide: Instant,
     restart_at: Option<Instant>,
     /// The next restart opens Spotify where it can be seen (the person asked to see it).
     restart_visible: bool,
@@ -423,6 +424,8 @@ pub struct TonApp {
     update_dialog_open: bool,
     update_download: Option<Arc<Mutex<updater::DownloadProgress>>>,
     update_setup_launched: bool,
+    /// Why the last update download or start did not work, shown in the update dialog.
+    update_error: Option<String>,
     /// The built-in log reporter: the bug icon in the top bar opens it (see report/ui.rs).
     report: crate::report::ReportState,
     /// What Spotify last said about the lyrics of the song that plays, if anything was asked.
@@ -607,7 +610,6 @@ impl TonApp {
             start_after_apply: false,
             engine_owned: false,
             hide_until: None,
-            last_hide: Instant::now(),
             restart_at: None,
             restart_visible: false,
             last_launch: None,
@@ -636,6 +638,7 @@ impl TonApp {
             update_dialog_open: false,
             update_download: None,
             update_setup_launched: false,
+            update_error: None,
             report: crate::report::ReportState::new(),
             lyrics: None,
             lyrics_for: String::new(),
@@ -988,6 +991,7 @@ impl TonApp {
         if self.route != r {
             self.back.push(std::mem::replace(&mut self.route, r.clone()));
             self.fwd.clear();
+            audio::disarm_clear();
         }
         if let Route::Open(uri) = &r {
             if !matches!(self.pages.get(uri), Some(PageData::Ready(_))) {
@@ -1076,14 +1080,23 @@ impl TonApp {
 
     /// Save to or remove from Liked Songs, worded by what Spotify says it is now.
     fn liked_menu_item(&mut self, ui: &mut Ui, uri: &str) {
-        if self.is_liked(uri) == Some(true) {
-            if ui.button("Remove from your Liked Songs").clicked() {
-                self.edit("libRemove", json!(uri), "Removed from Liked Songs", &[LIKED]);
-                ui.close();
+        match self.is_liked(uri) {
+            Some(true) => {
+                if ui.button("Remove from your Liked Songs").clicked() {
+                    self.edit("libRemove", json!(uri), "Removed from Liked Songs", &[LIKED]);
+                    ui.close();
+                }
             }
-        } else if ui.button("Save to your Liked Songs").clicked() {
-            self.edit("libAdd", json!(uri), "Added to Liked Songs", &[LIKED]);
-            ui.close();
+            Some(false) => {
+                if ui.button("Save to your Liked Songs").clicked() {
+                    self.edit("libAdd", json!(uri), "Added to Liked Songs", &[LIKED]);
+                    ui.close();
+                }
+            }
+            // The list is still being read: never claim Save or Remove before it is known.
+            None => {
+                ui.add_enabled(false, egui::Button::new("Checking Liked Songs…"));
+            }
         }
     }
 
@@ -1120,34 +1133,36 @@ impl TonApp {
             .and_then(|slot| slot.lock().ok().and_then(|mut g| g.take()));
         if let Some(res) = check_res {
             self.update_check = None;
-            let mut found = String::new();
-            match res.outcome {
+            let found = match res.outcome {
                 updater::CheckOutcome::UpdateAvailable(rel) => {
-                    found = format!("v{} is newer", rel.version);
+                    let found = format!("v{} is newer", rel.version);
                     self.update_status = format!("Update v{} available on GitHub", rel.version);
                     let skipped = self.settings.skipped_version == rel.version;
                     if res.manual || !skipped {
                         self.update_dialog_open = true;
                     }
                     self.update_available = Some(rel);
+                    self.update_error = None;
+                    found
                 }
                 updater::CheckOutcome::UpToDate { latest } => {
-                    found = format!("up to date, v{latest} is the newest");
+                    let found = format!("up to date, v{latest} is the newest");
                     self.update_status = format!("Up to date (v{} · latest v{})", updater::CURRENT_VERSION, latest);
                     if res.manual {
                         self.notice = Some((format!("Tonebox v{} is up to date", updater::CURRENT_VERSION), Instant::now()));
                     }
+                    found
                 }
                 updater::CheckOutcome::Error(reason) => {
                     // Never a limit or a status code to the person: only that it did not work.
-                    found = "could not check".to_string();
                     self.update_status = "Could not check for updates.".to_string();
                     crate::logger::info(&format!("update check: failed, {reason}"));
                     if res.manual {
                         self.notice = Some(("Could not check for updates. Try again later.".into(), Instant::now()));
                     }
+                    "could not check".to_string()
                 }
-            }
+            };
             self.settings.update_checked_at = updater::now_unix();
             self.settings.update_last_result = found;
             self.save_settings();
@@ -1159,20 +1174,30 @@ impl TonApp {
                 if let Some(path) = dl.file_path {
                     match updater::launch_installer(&path) {
                         Ok(()) => {
+                            // The installer now runs on its own: forget the finished download, so a
+                            // second look at the dialog shows the normal state, not a frozen bar.
+                            self.update_download = None;
+                            self.update_setup_launched = false;
+                            self.update_error = None;
                             self.update_dialog_open = false;
                             self.notice = Some(("Tonebox Setup started — follow the installer to finish updating.".into(), Instant::now()));
                         }
                         Err(err) => {
                             self.update_download = None;
                             self.update_setup_launched = false;
+                            self.update_error = Some(err.clone());
                             self.notice = Some((err, Instant::now()));
                         }
                     }
+                } else {
+                    self.update_download = None;
+                    self.update_setup_launched = false;
                 }
             } else if dl.finished && !dl.succeeded {
                 self.update_download = None;
                 self.update_setup_launched = false;
                 if let Some(err) = dl.error {
+                    self.update_error = Some(err.clone());
                     self.notice = Some((err, Instant::now()));
                 }
             }
@@ -1408,13 +1433,14 @@ impl TonApp {
             self.word_times = Some((id, w));
         }
         let out = self.cli_out.lock().unwrap().take();
-        if let Some(out) = out {
+        if let Some((ok, out)) = out {
             let applied = self.cli_apply.swap(false, Ordering::SeqCst);
             self.notify(out);
             self.reload_setup();
             self.check_spicetify_page(applied);
-            // After an update: the player was left closed on purpose; start it hidden.
-            if std::mem::take(&mut self.start_after_apply) {
+            // After an update or a repair: the player was left closed on purpose. Start it hidden
+            // once the commands worked; a failed run drops the flag and leaves the engine closed.
+            if std::mem::take(&mut self.start_after_apply) && ok {
                 if engine::spotify_running() {
                     // The last of Spotify is still closing: start it in a moment, the same way.
                     self.restart_visible = false;
@@ -1607,8 +1633,7 @@ impl TonApp {
             }
             if pressed(Key::C, ctrl) {
                 if let Some((_, t)) = self.selected_track() {
-                    let id = t.uri.rsplit(':').next().unwrap_or("");
-                    ctx.copy_text(format!("https://open.spotify.com/track/{id}"));
+                    ctx.copy_text(bridge::song_link(&t.uri));
                     self.notify("Link copied to clipboard");
                 }
             }
@@ -2190,9 +2215,7 @@ impl TonApp {
             }
         }
         if ui.button("Copy song link").clicked() {
-            let kind = if t.uri.starts_with("spotify:episode:") { "episode" } else { "track" };
-            let id = t.uri.rsplit(':').next().unwrap_or("");
-            ui.ctx().copy_text(format!("https://open.spotify.com/{kind}/{id}"));
+            ui.ctx().copy_text(bridge::song_link(&t.uri));
             ui.close();
         }
         self.script_menu_items(ui, &t.uri);
@@ -2248,13 +2271,7 @@ impl TonApp {
             ui.label(egui::RichText::new("Now playing").font(bold(16.0)));
         });
         if self.have_state {
-            let now = Track {
-                uri: self.state.uri.clone(),
-                name: if self.state.ad { "Advertisement".into() } else { self.state.name.clone() },
-                artists: self.state.artists.clone(),
-                img: if self.state.ad { String::new() } else { self.state.img.clone() },
-                ..Default::default()
-            };
+            let now = Track::playing(&self.state);
             let row = ui.horizontal(|ui| {
                 ui.add_space(16.0);
                 self.mini_track(ui, &now, w);

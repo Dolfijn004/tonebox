@@ -276,7 +276,7 @@ window.__tonebox = (() => {
     },
     queue() {
       const Q = Spicetify.Queue || {};
-      return (Q.nextTracks || []).filter((t) => t.contextTrack?.metadata?.hidden !== "true" && t.provider !== "autoplay" || true).slice(0, 40).map((t, i) => {
+      return (Q.nextTracks || []).filter((t) => t.contextTrack?.metadata?.hidden !== "true" && t.provider !== "autoplay").slice(0, 40).map((t, i) => {
         const m = t.contextTrack?.metadata || {};
         return { uri: t.contextTrack?.uri || "", uid: t.contextTrack?.uid || "", name: m.title || "", artists: [{ name: m.artist_name || "", uri: m.artist_uri || "" }], album: { name: m.album_title || "", uri: m.album_uri || "" }, ms: parseInt(m.duration || "0") || 0, img: img(m.image_url || ""), added: t.provider || "", idx: i, playable: true, explicit: false };
       }).filter((t) => t.uri && !t.uri.startsWith("spotify:delimiter"));
