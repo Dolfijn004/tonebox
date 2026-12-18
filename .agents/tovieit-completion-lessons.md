@@ -163,3 +163,19 @@
   `LOCALAPPDATA`/`APPDATA`/`TEMP` (Spotify download + signature, Spicetify zip + hash,
   Marketplace zip + hash, bad URL gave `TONEBOX:` and exit 1); `tonebox-setup --check`
   reported the player ready; 169 tests passed.
+
+## 2026-12-18 — Tonebox 0.1.33 release: build script outlives the sync timeout
+
+- **Trigger:** you publish a Tonebox release and run `build-installer.ps1` (release build plus
+  installer build) in a normal terminal call.
+- **Next time:** run the script as a background command with its output in a log file. The
+  full release build can pass the ~300 s limit of a sync call, and the killed build leaves
+  the old `target/release/tonebox.exe` and installer in place. In this release the second run
+  finished in about 60 s because the incremental build was already warm. After the build,
+  check `dist/Tonebox-Setup-<version>.exe` and its `.sha256` from the log, then verify the
+  live asset with `curl` (HTTP 200, same size and SHA-256), the release metadata and the
+  exe's `FileVersion`/`ProductVersion`.
+- **Check:** 0.1.33 (`b9ef858`): `cargo test` 169 passed, build script log ended with
+  `BUILD_EXIT=0` and SHA-256 `7A3E83B1…0E54`; both v0.1.33 assets returned HTTP 200 with the
+  same size (18,437,120 bytes) and hash; installer and app exe reported version 0.1.33; no
+  AI attribution in the release body.
