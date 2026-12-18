@@ -47,6 +47,7 @@ impl AbLoop {
     }
 
     /// Both points are set, and far enough apart: the loop runs.
+    #[cfg(test)]
     pub fn active(&self) -> bool {
         self.span().is_some()
     }

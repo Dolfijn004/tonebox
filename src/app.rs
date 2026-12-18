@@ -71,6 +71,14 @@ pub const NAV_HEIGHT: f32 = 64.0;
 pub const NOW_PLAYING_BAR_HEIGHT: f32 = 72.0;
 pub const LEFT_DEFAULT: f32 = 420.0;
 pub const RIGHT_DEFAULT: f32 = 400.0;
+
+/// Panel widths for a window this wide. Below 1000 px the right panel is hidden so the centre
+/// keeps room; the left panel shares the width instead of keeping its wide default.
+fn panel_sizes(window_w: f32, show_npv: bool, right_setting: f32) -> (f32, Option<f32>) {
+    let left = LEFT_DEFAULT.min((window_w * 0.30).max(280.0));
+    let right = (show_npv && window_w >= 1000.0).then(|| right_setting.clamp(280.0, 520.0).min(window_w * 0.28));
+    (left, right)
+}
 pub const INDEX_COL: f32 = 36.0;
 pub const SEEK_STEP_MS: f64 = 5000.0;
 pub const VOLUME_STEP: f64 = 0.1;
@@ -2556,8 +2564,9 @@ impl eframe::App for TonApp {
             });
         }
         let side_frame = panel_frame.outer_margin(Margin { left: gap as i8, right: half, top: 0, bottom: half });
+        let (left_cap, right_w) = panel_sizes(full.width(), self.settings.show_npv, self.settings.right_w);
         if self.settings.show_left {
-            egui::Panel::left("library").resizable(true).default_size(LEFT_DEFAULT).size_range(280.0..=640.0).frame(side_frame).show(ui, |ui| self.library_panel(ui));
+            egui::Panel::left("library").resizable(true).default_size(left_cap).size_range(280.0..=left_cap).frame(side_frame).show(ui, |ui| self.library_panel(ui));
         } else {
             egui::Panel::left("library-mini").exact_size(72.0 + gap).frame(side_frame).show(ui, |ui| {
                 ui.add_space(12.0);
@@ -2577,13 +2586,12 @@ impl eframe::App for TonApp {
                 });
             });
         }
-        if self.settings.show_npv {
+        if let Some(rw) = right_w {
             let rf = panel_frame.outer_margin(Margin { left: half, right: gap as i8, top: 0, bottom: half });
-            let rw = self.settings.right_w.clamp(280.0, 520.0);
             let rr = egui::Panel::right("npv").exact_size(rw + (gap * 1.5)).frame(rf).show(ui, |ui| self.right_panel(ui));
             let _ = rr;
         }
-        let cf = panel_frame.outer_margin(Margin { left: half, right: if self.settings.show_npv { half } else { gap as i8 }, top: 0, bottom: half });
+        let cf = panel_frame.outer_margin(Margin { left: half, right: if right_w.is_some() { half } else { gap as i8 }, top: 0, bottom: half });
         egui::CentralPanel::default().frame(cf).show(ui, |ui| {
             ui.shrink_clip_rect(ui.max_rect());
             self.main_view(ui);
@@ -3115,5 +3123,18 @@ mod tests {
             ..finished(false, None, None)
         };
         assert_eq!(update_finish(&running, false, |_| Ok(())), UpdateFinish::Nothing);
+    }
+
+    #[test]
+    fn the_panels_leave_room_at_the_minimum_window() {
+        let (left, right) = panel_sizes(800.0, true, RIGHT_DEFAULT);
+        assert_eq!(left, 280.0);
+        assert_eq!(right, None);
+        let (left, right) = panel_sizes(1440.0, true, RIGHT_DEFAULT);
+        assert_eq!(left, LEFT_DEFAULT);
+        assert_eq!(right, Some(RIGHT_DEFAULT));
+        let (left, right) = panel_sizes(1000.0, true, 520.0);
+        assert_eq!(left, 300.0);
+        assert!(right.unwrap() <= 280.5 && right.unwrap() >= 279.5);
     }
 }

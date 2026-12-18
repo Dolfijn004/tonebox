@@ -342,7 +342,7 @@ impl TonApp {
         let tint = self.images.tint(&img).unwrap_or_else(|| [self.pal.get("accent"), self.pal.get("card"), self.pal.get("main")]);
         let t = ctx.input(|i| i.time) as f32;
         let mut actions: Vec<fullscreen::Action> = Vec::new();
-        egui::Area::new(egui::Id::new("tonebox-fullscreen"))
+        egui::Area::new(egui::Id::unique("tonebox-fullscreen"))
             .order(egui::Order::Foreground)
             .fixed_pos(rect.min)
             .show(ctx, |ui| {

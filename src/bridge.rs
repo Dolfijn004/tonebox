@@ -218,7 +218,6 @@ pub enum Cmd {
     /// Change the library or a playlist through Spotify's own services: run the helper command
     /// `op` with `arg`, show `done` when it worked, then reload the library and these pages.
     Edit { op: &'static str, arg: Value, done: String, reload: Vec<String> },
-    SetPort(u16),
     /// Read what Spotify's page runs now: its extensions and custom apps. The list can change while
     /// Tonebox looks at it (the Marketplace installs or removes one), so it is read again now and
     /// then, not only when the connection comes up.
@@ -623,10 +622,6 @@ impl Worker {
                 self.emit(Evt::Transferred(r.map(|_| String::new())));
                 self.poll_state()?;
             }
-            Cmd::SetPort(p) => {
-                self.port = p;
-                self.sock = None;
-            }
         }
         Ok(())
     }
@@ -755,12 +750,10 @@ impl Worker {
                             self.emit(Evt::Conn(c.clone()));
                             last_conn = Some(c);
                         }
-                        // Wait, but still honour port changes.
                         // Poll quickly while the engine is starting up (a refused local connection
                         // costs nothing), then calmly.
                         let wait = if started.elapsed() < Duration::from_secs(45) { 100 } else { 1000 };
                         match rx.recv_timeout(Duration::from_millis(wait)) {
-                            Ok(Cmd::SetPort(p)) => self.port = p,
                             Ok(c) => keep(&mut pending, c),
                             Err(std::sync::mpsc::RecvTimeoutError::Disconnected) => return,
                             Err(_) => {}
@@ -850,11 +843,6 @@ impl Worker {
                 // Sleep until the next read is due or a command arrives.
                 let until = self.next_state.saturating_duration_since(Instant::now()).clamp(Duration::from_millis(20), Duration::from_millis(1000));
                 match rx.recv_timeout(if need_refresh { Duration::from_millis(20) } else { until }) {
-                    Ok(Cmd::SetPort(p)) => {
-                        self.port = p;
-                        self.sock = None;
-                        last_conn = None;
-                    }
                     Ok(c) if need_refresh => keep(&mut pending, c),
                     Ok(c) => result = self.handle(c),
                     Err(std::sync::mpsc::RecvTimeoutError::Disconnected) => return,

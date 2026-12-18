@@ -277,7 +277,7 @@ impl SetupApp {
                     app.progress.lock().unwrap().step = 2;
                 }
                 Some("done") => app.page = Page::Done(None),
-                Some("failed") => app.page = Page::Failed(r"Couldn't write C:\Users\you\AppData\Local\Programs\Tonebox\Tonebox.exe: the file is in use.".into()),
+                Some("failed") => app.page = Page::Failed("Spotify could not be downloaded. Check your internet connection and try again.".into()),
                 _ => {}
             }
         }
@@ -484,7 +484,10 @@ impl SetupApp {
                     if waited >= MIN_WORKING {
                         self.page = match r {
                             Ok(w) => Page::Done(w),
-                            Err(e) => Page::Failed(e),
+                            Err(e) => {
+                                crate::player_setup::log_failure("setup", &e);
+                                Page::Failed(e)
+                            }
                         };
                         if matches!(self.page, Page::Done(_)) && self.open_after && self.mode != Mode::Uninstall {
                             let _ = setup::launch();
@@ -600,6 +603,10 @@ impl SetupApp {
                 p.rect_filled(note, R_FIELD, ROSE_SOFT);
                 p.rect_stroke(note, R_FIELD, Stroke::new(1.0, Color32::from_rgba_premultiplied(0x2d, 0x16, 0x16, 0x40)), StrokeKind::Inside);
                 paragraph(&p, note.min + vec2(12.0, 12.0), inner.width() - 24.0, &e, regular(13.0), ROSE);
+                if note.bottom() + 30.0 < buttons_y {
+                    let log = crate::player_setup::setup_log_path();
+                    p.text(pos2(inner.left(), note.bottom() + 12.0), Align2::LEFT_TOP, format!("Details: {}", log.display()), regular(11.5), FAINT);
+                }
                 if button(ui, secondary, "Close", Kind::Secondary).clicked() {
                     ui.ctx().send_viewport_cmd(egui::ViewportCommand::Close);
                 }

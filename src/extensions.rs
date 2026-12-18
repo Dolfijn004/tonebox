@@ -267,6 +267,7 @@ impl Row {
     }
 
     /// A listed extension whose file is gone: it needs Install, not a dead row.
+    #[cfg(test)]
     pub fn broken(&self) -> bool {
         !self.installed() && self.listed
     }

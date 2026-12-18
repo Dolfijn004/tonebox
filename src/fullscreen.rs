@@ -167,6 +167,7 @@ pub fn base(pal: &Palette) -> Color32 {
 
 /// The lightest the backdrop can be at one point: every wash over the base at full strength. The
 /// text is checked against this, so no moment of the loop can make it unreadable.
+#[cfg(test)]
 pub fn brightest(base: Color32, tint: [Color32; 3]) -> Color32 {
     let mut c = base;
     for (i, col) in tint.iter().enumerate() {
@@ -176,10 +177,12 @@ pub fn brightest(base: Color32, tint: [Color32; 3]) -> Color32 {
 }
 
 /// The lightest the plate under the text can be, and the lightest the disc under the close button.
+#[cfg(test)]
 pub fn under_text(base: Color32, tint: [Color32; 3]) -> Color32 {
     mix(brightest(base, tint), Color32::BLACK, PLATE_ALPHA)
 }
 
+#[cfg(test)]
 pub fn under_close(base: Color32, tint: [Color32; 3]) -> Color32 {
     mix(brightest(base, tint), Color32::BLACK, CLOSE_ALPHA)
 }

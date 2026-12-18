@@ -19,10 +19,9 @@ pub const STEPS: &[&str] = &["Spotify", "Spicetify", "Spotify's patch", "Marketp
 
 /// Spotify's own Windows installer: the normal desktop app, not the Microsoft Store one.
 pub const SPOTIFY_SETUP_URL: &str = "https://download.scdn.co/SpotifySetup.exe";
-/// The latest Spicetify release (its tag and its files).
-pub const SPICETIFY_LATEST: &str = "https://api.github.com/repos/spicetify/cli/releases/latest";
-/// The latest Marketplace build; it unpacks to the `marketplace` custom app.
-pub const MARKETPLACE_ZIP: &str = "https://github.com/spicetify/marketplace/releases/latest/download/marketplace.zip";
+/// GitHub redirects these to the newest release tag, without the rate-limited API.
+const SPICETIFY_LATEST: &str = "https://github.com/spicetify/cli/releases/latest";
+const MARKETPLACE_LATEST: &str = "https://github.com/spicetify/marketplace/releases/latest";
 
 /// What to do on Linux, where Spotify and Spicetify come from the distribution.
 pub const LINUX_HINT: &str = "On Linux, install Spotify from your distribution (spotify, spotify-launcher, Flatpak or Snap) and then Spicetify (spicetify.app), and start Tonebox again.";
@@ -69,7 +68,12 @@ impl Player {
     pub fn detect() -> Player {
         #[cfg(windows)]
         {
-            Player::at(&env_path("APPDATA"), &env_path("LOCALAPPDATA"))
+            let local = env_path("LOCALAPPDATA");
+            let mut p = Player::at(&env_path("APPDATA"), &local);
+            if p.spicetify.is_none() {
+                p.spicetify = spicetify_cli(&local, std::env::var_os("PATH").as_deref());
+            }
+            p
         }
         #[cfg(not(windows))]
         {
@@ -96,7 +100,7 @@ impl Player {
         Player {
             store: !spotify && store_copy(local),
             spotify,
-            spicetify: Some(local.join("spicetify").join(SPICETIFY_EXE)).filter(|p| p.is_file()),
+            spicetify: spicetify_cli(local, None),
             marketplace: appdata.join("spicetify").join("CustomApps").join("marketplace").join("index.js").is_file(),
             patched,
             patch_current,
@@ -291,7 +295,8 @@ pub fn prepare(step: &dyn Fn(usize)) -> Result<Outcome, String> {
         // 4. The Marketplace, and apply it so it shows up in Spotify's sidebar.
         step(3);
         if !p.marketplace {
-            install_marketplace()?;
+            let cli = p.spicetify.clone().ok_or_else(|| "Spicetify's command is not there.".to_string())?;
+            install_marketplace(&cli)?;
             p = Player::detect();
             if !p.marketplace {
                 return Err("The Marketplace was downloaded, but it is not in %APPDATA%\\spicetify\\CustomApps\\marketplace.".into());
@@ -322,13 +327,25 @@ fn install_spotify() -> Result<(), String> {
     std::fs::create_dir_all(&dir).map_err(|e| format!("Couldn't make {}: {e}", dir.display()))?;
     let setup = dir.join("SpotifySetup.exe");
     let _ = std::fs::remove_file(&setup);
-    let script = format!(
-        "$ProgressPreference = 'SilentlyContinue'; \
-         [Net.ServicePointManager]::SecurityProtocol = 'Tls12'; \
-         Invoke-WebRequest -UseBasicParsing -Uri '{SPOTIFY_SETUP_URL}' -OutFile {}",
-        ps_path(&setup)
-    );
-    powershell(&script).map_err(|e| format!("Spotify's installer couldn't be downloaded: {e}"))?;
+    let script = r#"
+$ErrorActionPreference = 'Stop'
+$ProgressPreference = 'SilentlyContinue'
+[Net.ServicePointManager]::SecurityProtocol = 'Tls12'
+try {
+  try { Invoke-WebRequest -UseBasicParsing -Uri '__URL__' -OutFile __SETUP__ }
+  catch { throw 'Spotify could not be downloaded. Check your internet connection and try again.' }
+  $sig = Get-AuthenticodeSignature -FilePath __SETUP__
+  if ($sig.Status -ne 'Valid' -or -not $sig.SignerCertificate -or $sig.SignerCertificate.Subject -notmatch 'Spotify AB') {
+    throw "Spotify's installer did not have a valid Spotify signature."
+  }
+} catch {
+  Write-Output ('TONEBOX:' + $_.Exception.Message)
+  exit 1
+}
+"#
+    .replace("__URL__", SPOTIFY_SETUP_URL)
+    .replace("__SETUP__", &ps_path(&setup));
+    powershell(&script, "Spotify could not be downloaded. Check your internet connection and try again.")?;
     let status = std::process::Command::new(&setup).arg("/silent").status().map_err(|e| format!("Spotify's installer couldn't be started: {e}"))?;
     if !status.success() {
         return Err(format!("Spotify's installer stopped ({status})."));
@@ -345,49 +362,92 @@ fn install_spotify() -> Result<(), String> {
 #[cfg(windows)]
 fn install_spicetify() -> Result<(), String> {
     // Spicetify's own install.ps1 asks questions (fix an installation? install the Marketplace?),
-    // so its files are fetched here instead, the same way that script fetches them.
-    let script = format!(
-        "$ErrorActionPreference = 'Stop'; \
-         $ProgressPreference = 'SilentlyContinue'; \
-         [Net.ServicePointManager]::SecurityProtocol = 'Tls12'; \
-         $r = Invoke-RestMethod -UseBasicParsing -Uri '{SPICETIFY_LATEST}' -Headers @{{ 'User-Agent' = 'Tonebox' }}; \
-         $v = ($r.tag_name -replace '^v', ''); \
-         $arch = if ($env:PROCESSOR_ARCHITECTURE -eq 'ARM64') {{ 'arm64' }} else {{ 'x64' }}; \
-         $zip = Join-Path $env:TEMP 'tonebox-spicetify.zip'; \
-         Invoke-WebRequest -UseBasicParsing -Uri \"https://github.com/spicetify/cli/releases/download/v$v/spicetify-$v-windows-$arch.zip\" -OutFile $zip; \
-         $dir = Join-Path $env:LOCALAPPDATA 'spicetify'; \
-         New-Item -ItemType Directory -Force -Path $dir | Out-Null; \
-         Expand-Archive -Path $zip -DestinationPath $dir -Force; \
-         Remove-Item -Path $zip -Force"
-    );
-    powershell(&script).map(|_| ()).map_err(|e| format!("Spicetify couldn't be installed: {e}"))
+    // so its files are fetched here instead. The digest and the file are checked before unpacking.
+    let script = r#"
+$ErrorActionPreference = 'Stop'
+$ProgressPreference = 'SilentlyContinue'
+[Net.ServicePointManager]::SecurityProtocol = 'Tls12'
+try {
+  try {
+    $page = Invoke-WebRequest -UseBasicParsing -Uri '__LATEST__' -Headers @{ 'User-Agent' = 'Tonebox' }
+    $tag = Split-Path $page.BaseResponse.ResponseUri.AbsoluteUri -Leaf
+    if ($tag -notmatch '^v[0-9]') { throw 'Could not find the newest Spicetify release. Try again later.' }
+    $v = $tag -replace '^v', ''
+    $arch = if ($env:PROCESSOR_ARCHITECTURE -eq 'ARM64') { 'arm64' } else { 'x64' }
+    $asset = "spicetify-$v-windows-$arch.zip"
+    $html = (Invoke-WebRequest -UseBasicParsing -Uri ("https://github.com/spicetify/cli/releases/expanded_assets/" + $tag) -Headers @{ 'User-Agent' = 'Tonebox' }).Content
+    $m = [regex]::Match($html, [regex]::Escape($asset) + '[\s\S]*?sha256:([0-9a-fA-F]{64})')
+    if (-not $m.Success) { throw 'Could not find the Spicetify checksum on GitHub. Try again later.' }
+    $want = $m.Groups[1].Value.ToLowerInvariant()
+    $zip = Join-Path $env:TEMP 'tonebox-spicetify.zip'
+    Invoke-WebRequest -UseBasicParsing -Uri ("https://github.com/spicetify/cli/releases/download/$tag/$asset") -OutFile $zip
+  } catch {
+    if ($_.Exception.Message -match 'checksum|newest Spicetify') { throw }
+    throw 'Spicetify could not be downloaded. Check your internet connection and try again.'
+  }
+  $got = (Get-FileHash -Algorithm SHA256 -Path $zip).Hash.ToLowerInvariant()
+  if ($got -ne $want) {
+    Remove-Item -Path $zip -Force -ErrorAction SilentlyContinue
+    throw 'The Spicetify download did not match its checksum.'
+  }
+  $dir = Join-Path $env:LOCALAPPDATA 'spicetify'
+  New-Item -ItemType Directory -Force -Path $dir | Out-Null
+  Expand-Archive -Path $zip -DestinationPath $dir -Force
+  Remove-Item -Path $zip -Force
+} catch {
+  Write-Output ('TONEBOX:' + $_.Exception.Message)
+  exit 1
+}
+"#.replace("__LATEST__", SPICETIFY_LATEST);
+    powershell(&script, "Spicetify could not be downloaded. Check your internet connection and try again.").map(|_| ()).map_err(|e| format!("Spicetify couldn't be installed: {e}"))
 }
 
 #[cfg(windows)]
-fn install_marketplace() -> Result<(), String> {
+fn install_marketplace(cli: &Path) -> Result<(), String> {
     // The Marketplace ships as a zip that unpacks to one app folder. Its own install.ps1 asks
     // whether to replace the person's theme, so the folder is put in place here instead.
-    let script = format!(
-        "$ErrorActionPreference = 'Stop'; \
-         $ProgressPreference = 'SilentlyContinue'; \
-         [Net.ServicePointManager]::SecurityProtocol = 'Tls12'; \
-         $zip = Join-Path $env:TEMP 'tonebox-marketplace.zip'; \
-         $tmp = Join-Path $env:TEMP 'tonebox-marketplace'; \
-         $dest = Join-Path $env:APPDATA 'spicetify\\CustomApps\\marketplace'; \
-         Invoke-WebRequest -UseBasicParsing -Uri '{MARKETPLACE_ZIP}' -OutFile $zip; \
-         Remove-Item -Path $tmp -Recurse -Force -ErrorAction SilentlyContinue; \
-         Expand-Archive -Path $zip -DestinationPath $tmp -Force; \
-         $app = Get-ChildItem -Path $tmp -Recurse -Filter 'index.js' -File | Select-Object -First 1; \
-         if (-not $app) {{ throw 'The Marketplace zip has no index.js.' }}; \
-         New-Item -ItemType Directory -Force -Path $dest | Out-Null; \
-         Copy-Item -Path (Join-Path $app.Directory.FullName '*') -Destination $dest -Recurse -Force; \
-         Remove-Item -Path $zip -Force; \
-         Remove-Item -Path $tmp -Recurse -Force"
-    );
-    powershell(&script)?;
+    let script = r#"
+$ErrorActionPreference = 'Stop'
+$ProgressPreference = 'SilentlyContinue'
+[Net.ServicePointManager]::SecurityProtocol = 'Tls12'
+try {
+  try {
+    $page = Invoke-WebRequest -UseBasicParsing -Uri '__LATEST__' -Headers @{ 'User-Agent' = 'Tonebox' }
+    $tag = Split-Path $page.BaseResponse.ResponseUri.AbsoluteUri -Leaf
+    if ($tag -notmatch '^v[0-9]') { throw 'Could not find the newest Marketplace release. Try again later.' }
+    $html = (Invoke-WebRequest -UseBasicParsing -Uri ("https://github.com/spicetify/marketplace/releases/expanded_assets/" + $tag) -Headers @{ 'User-Agent' = 'Tonebox' }).Content
+    $m = [regex]::Match($html, 'marketplace\.zip[\s\S]*?sha256:([0-9a-fA-F]{64})')
+    if (-not $m.Success) { throw 'Could not find the Marketplace checksum on GitHub. Try again later.' }
+    $want = $m.Groups[1].Value.ToLowerInvariant()
+    $zip = Join-Path $env:TEMP 'tonebox-marketplace.zip'
+    Invoke-WebRequest -UseBasicParsing -Uri ("https://github.com/spicetify/marketplace/releases/download/$tag/marketplace.zip") -OutFile $zip
+  } catch {
+    if ($_.Exception.Message -match 'checksum|newest Marketplace') { throw }
+    throw 'The Marketplace could not be downloaded. Check your internet connection and try again.'
+  }
+  $got = (Get-FileHash -Algorithm SHA256 -Path $zip).Hash.ToLowerInvariant()
+  if ($got -ne $want) {
+    Remove-Item -Path $zip -Force -ErrorAction SilentlyContinue
+    throw 'The Marketplace download did not match its checksum.'
+  }
+  $tmp = Join-Path $env:TEMP 'tonebox-marketplace'
+  $dest = Join-Path $env:APPDATA 'spicetify\CustomApps\marketplace'
+  Remove-Item -Path $tmp -Recurse -Force -ErrorAction SilentlyContinue
+  Expand-Archive -Path $zip -DestinationPath $tmp -Force
+  $app = Get-ChildItem -Path $tmp -Recurse -Filter 'index.js' -File | Select-Object -First 1
+  if (-not $app) { throw 'The Marketplace zip has no index.js.' }
+  New-Item -ItemType Directory -Force -Path $dest | Out-Null
+  Copy-Item -Path (Join-Path $app.Directory.FullName '*') -Destination $dest -Recurse -Force
+  Remove-Item -Path $zip -Force
+  Remove-Item -Path $tmp -Recurse -Force
+} catch {
+  Write-Output ('TONEBOX:' + $_.Exception.Message)
+  exit 1
+}
+"#.replace("__LATEST__", MARKETPLACE_LATEST);
+    powershell(&script, "The Marketplace could not be downloaded. Check your internet connection and try again.")?;
     // Tell Spicetify about the app (the two `config` calls are what its own script does).
-    let cli = std::env::var_os("LOCALAPPDATA").map(PathBuf::from).unwrap_or_default().join("spicetify").join(SPICETIFY_EXE);
-    run_command(&cli, &["config", "custom_apps", "marketplace", "-q"])?;
+    run_command(cli, &["config", "custom_apps", "marketplace", "-q"])?;
     Ok(())
 }
 
@@ -431,25 +491,62 @@ fn close_spotify() {
          Start-Sleep -Milliseconds 1500; \
          Get-Process -Name Spotify -ErrorAction SilentlyContinue | Stop-Process -Force -ErrorAction SilentlyContinue; \
          for ($i = 0; $i -lt 30; $i++) { if (-not (Get-Process -Name Spotify -ErrorAction SilentlyContinue)) { break }; Start-Sleep -Milliseconds 150 }",
+        "Spotify could not be closed before patching.",
     );
 }
 
+/// Runs a PowerShell setup step. The step prints `TONEBOX:<plain reason>` on failure; the full raw
+/// output goes to `setup_log_path()` for support, and the caller gets one readable line.
 #[cfg(windows)]
-fn powershell(script: &str) -> Result<String, String> {
+fn powershell(script: &str, failure: &str) -> Result<String, String> {
     use std::os::windows::process::CommandExt;
     /// Windows' flag to start a console program without a window.
     const NO_WINDOW: u32 = 0x0800_0000;
-    let out = std::process::Command::new("powershell.exe")
+    let out = match std::process::Command::new("powershell.exe")
         .args(["-NoProfile", "-NonInteractive", "-ExecutionPolicy", "Bypass", "-Command", script])
         .creation_flags(NO_WINDOW)
         .output()
-        .map_err(|e| format!("Couldn't run PowerShell: {e}"))?;
+    {
+        Ok(out) => out,
+        Err(e) => {
+            log_failure(failure, &format!("Couldn't run PowerShell: {e}"));
+            return Err(failure.to_string());
+        }
+    };
+    let stdout = String::from_utf8_lossy(&out.stdout);
+    let stderr = String::from_utf8_lossy(&out.stderr);
     if out.status.success() {
-        return Ok(String::from_utf8_lossy(&out.stdout).trim().to_string());
+        return Ok(stdout.trim().to_string());
     }
-    let err = String::from_utf8_lossy(&out.stderr);
-    let line = err.lines().rev().find(|l| !l.trim().is_empty()).unwrap_or("").trim().to_string();
-    Err(if line.is_empty() { "PowerShell stopped without a reason.".into() } else { line })
+    log_failure(failure, &format!("stdout:\n{stdout}\nstderr:\n{stderr}"));
+    Err(ps_error(&stdout, &stderr, failure))
+}
+
+fn ps_error(stdout: &str, stderr: &str, fallback: &str) -> String {
+    stdout
+        .lines()
+        .chain(stderr.lines())
+        .filter_map(|l| l.trim().strip_prefix("TONEBOX:").map(str::trim))
+        .find(|l| !l.is_empty())
+        .unwrap_or(fallback)
+        .to_string()
+}
+
+/// Where setup failures keep their full PowerShell output.
+pub fn setup_log_path() -> PathBuf {
+    env_path("APPDATA").join("tonebox").join("setup.log")
+}
+
+pub fn log_failure(context: &str, raw: &str) {
+    let path = setup_log_path();
+    if let Some(dir) = path.parent() {
+        let _ = std::fs::create_dir_all(dir);
+    }
+    let stamp = std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).map(|d| d.as_secs()).unwrap_or(0);
+    use std::io::Write;
+    if let Ok(mut f) = std::fs::OpenOptions::new().create(true).append(true).open(path) {
+        let _ = writeln!(f, "[{stamp}] {context}\n{raw}\n");
+    }
 }
 
 /// Text for a PowerShell single-quoted string.
@@ -474,6 +571,15 @@ fn wait_for(path: &Path, limit: Duration) -> Result<(), String> {
 
 fn env_path(name: &str) -> PathBuf {
     std::env::var_os(name).map(PathBuf::from).unwrap_or_default()
+}
+
+/// Spicetify's command: its normal install folder first, then anywhere on PATH (Scoop, winget).
+fn spicetify_cli(local: &Path, path: Option<&std::ffi::OsStr>) -> Option<PathBuf> {
+    let installed = local.join("spicetify").join(SPICETIFY_EXE);
+    if installed.is_file() {
+        return Some(installed);
+    }
+    path.and_then(|p| std::env::split_paths(p).map(|d| d.join(SPICETIFY_EXE)).find(|c| c.is_file()))
 }
 
 fn mtime(path: &Path) -> Option<std::time::SystemTime> {
@@ -613,5 +719,33 @@ mod tests {
         assert!(p.spotify && p.spicetify.is_some() && !p.patched);
         assert_eq!(p.plan(), vec![Task::Patch, Task::Marketplace]);
         assert!(p.problem().unwrap().contains("not patched"));
+    }
+
+    #[test]
+    fn missing_spicetify_is_reported() {
+        let (appdata, local) = (root("nocli-a"), root("nocli-l"));
+        finished(&appdata, &local);
+        std::fs::remove_file(local.join("spicetify").join("spicetify.exe")).unwrap();
+        let p = Player::at(&appdata, &local);
+        assert!(p.spotify && p.spicetify.is_none() && p.patched && p.patch_current);
+        assert_eq!(p.plan(), vec![Task::Spicetify]);
+        assert!(p.problem().unwrap().contains("Spicetify is not installed"));
+        assert!(!p.ready());
+    }
+
+    #[test]
+    fn spicetify_on_path_is_found_when_the_normal_folder_has_none() {
+        let (appdata, local) = (root("path-a"), root("path-l"));
+        let bin = root("path-bin");
+        write(&bin.join("spicetify.exe"));
+        assert!(Player::at(&appdata, &local).spicetify.is_none());
+        assert_eq!(spicetify_cli(&local, Some(bin.as_os_str())), Some(bin.join("spicetify.exe")));
+    }
+
+    #[test]
+    fn a_plain_powershell_error_wins_over_the_raw_output() {
+        let raw = "Invoke-WebRequest : The remote name could not be resolved\nAt line:1 char:1\nCategoryInfo : InvalidOperation";
+        assert_eq!(ps_error("TONEBOX: Spotify could not be downloaded.", raw, "fallback"), "Spotify could not be downloaded.");
+        assert_eq!(ps_error("", raw, "Spotify could not be downloaded."), "Spotify could not be downloaded.");
     }
 }

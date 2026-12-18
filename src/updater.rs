@@ -884,9 +884,17 @@ mod tests {
                 while !s.load(Ordering::SeqCst) {
                     match listener.accept() {
                         Ok((mut stream, _)) => {
+                            let _ = stream.set_nonblocking(false);
+                            let _ = stream.set_read_timeout(Some(Duration::from_secs(5)));
+                            let mut raw = Vec::new();
                             let mut buf = [0u8; 4096];
-                            let n = stream.read(&mut buf).unwrap_or(0);
-                            let req = String::from_utf8_lossy(&buf[..n]);
+                            while !raw.windows(4).any(|w| w == b"\r\n\r\n") {
+                                match stream.read(&mut buf) {
+                                    Ok(0) | Err(_) => break,
+                                    Ok(n) => raw.extend_from_slice(&buf[..n]),
+                                }
+                            }
+                            let req = String::from_utf8_lossy(&raw);
                             let path = req.lines().next().and_then(|l| l.split_whitespace().nth(1)).unwrap_or("").to_string();
                             h.lock().unwrap().push(path.clone());
                             let reply = if path.ends_with(".sha256") { &sha } else { &exe };

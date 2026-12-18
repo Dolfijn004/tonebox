@@ -161,18 +161,14 @@ pub fn patch_problems(spotify_path: &Path) -> Vec<String> {
     out
 }
 
-/// Spicetify's command: in its install folder, or (Linux) on the PATH.
+/// Spicetify's command: in its install folder, or on the PATH (Scoop, winget, Linux).
 fn cli_path() -> Option<PathBuf> {
     let name = if cfg!(target_os = "windows") { "spicetify.exe" } else { "spicetify" };
     let cli = install_dir().join(name);
     if cli.exists() {
         return Some(cli);
     }
-    #[cfg(not(target_os = "windows"))]
-    if let Some(p) = std::env::var_os("PATH").and_then(|p| std::env::split_paths(&p).map(|d| d.join(name)).find(|c| c.is_file())) {
-        return Some(p);
-    }
-    None
+    std::env::var_os("PATH").and_then(|p| std::env::split_paths(&p).map(|d| d.join(name)).find(|c| c.is_file()))
 }
 
 pub fn parse_hex(s: &str) -> Option<Color32> {

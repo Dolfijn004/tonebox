@@ -114,7 +114,8 @@ impl Lyrics {
         self.lines.get(i).map(|l| l.ms)
     }
 
-    /// The lyrics as plain text, one line per line: what a person copies or an AI agent reads.
+    /// The lyrics as plain text, one line per line.
+    #[cfg(test)]
     pub fn text(&self) -> String {
         self.lines.iter().map(|l| l.words.as_str()).collect::<Vec<_>>().join("\n")
     }

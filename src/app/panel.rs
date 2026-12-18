@@ -38,7 +38,7 @@ pub fn draw(app: &mut TonApp, ctx: &egui::Context) {
     let card = app.c("card");
     let border = app.c("border-inactive");
     let max_h = (ctx.content_rect().height() * 0.82).max(320.0);
-    egui::Area::new(egui::Id::new("make-it-yours"))
+    egui::Area::new(egui::Id::unique("make-it-yours"))
         .anchor(Align2::RIGHT_TOP, vec2(-14.0, 46.0))
         .order(egui::Order::Foreground)
         .show(ctx, |ui| {
