@@ -115,3 +115,18 @@
 - **Check:** PR #11 merged (`c39e4dc`), `b688891` is `chore(release): 0.1.31`, `cargo test` 154
   passed, installer build exit 0, both v0.1.31 assets downloaded (HTTP 200) and the exe hash
   matched `4d63bc7d…44eb`.
+
+## 2026-12-18 — Tonebox audit fixes: live check on the release binary without touching the install
+
+- **Trigger:** a Tonebox change must be checked in the real app with the real Spotify engine
+  while the installed version is older than `target/release/tonebox.exe`.
+- **Next time:** back up `%APPDATA%\tonebox\settings.json`, set `last_version` to the build's
+  version and `auto_start` as needed, start the release exe, and restore the backup afterwards.
+  With an older `last_version` the start runs the real post-update `spicetify apply` path and
+  closes Spotify. A hidden engine can take ~25 s to reach `player ready`; right-click checks on
+  the playing bar need the engine's window rect for screen coordinates. `--screenshot` allows
+  sizes below the 800x600 window minimum.
+- **Check:** v0.1.31 build after the audit fixes (`7edbbd6`): 160 tests passed; startup log
+  Connected + player ready; live bar menu showed Go to album and opened the album page; the
+  connect card and theme origin text were checked in new 1440 px screenshots; settings restored
+  (`last_version: 0.1.29`, `auto_start: false`), no Tonebox/Spotify process left.
