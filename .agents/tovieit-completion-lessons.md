@@ -130,3 +130,20 @@
   Connected + player ready; live bar menu showed Go to album and opened the album page; the
   connect card and theme origin text were checked in new 1440 px screenshots; settings restored
   (`last_version: 0.1.29`, `auto_start: false`), no Tonebox/Spotify process left.
+
+## 2026-12-18 — Tonebox 0.1.32: Extensions page overflow at 1440 px
+
+- **Trigger:** the Extensions page at 1440 px clips the header subtitle, cuts off the
+  "Hide it again" pill and lets card text slide under the switch and Update/Remove buttons.
+- **Cause:** the header's fixed `set_max_width(640.0)` inside a horizontal row made the
+  ScrollArea content wider than the panel, so the wrapped pill row never wrapped and the
+  cards were laid out against the wrong width. The card text column also reserved only
+  `inner_w - 260` while the action pills need about 240 px plus the dot and spacing.
+- **Next time:** keep the header width at `(inner_w - 96).min(640)` so the Themes pill fits,
+  reserve about 290 px for the row actions, and use `horizontal_wrapped` for the title line.
+  Check with `--screenshot <file> --size 1440x900 --page extensions` (set `last_version` to
+  the build version first, restore settings after).
+- **Check:** 0.1.32 (`b728f15`): `cargo test` 165 passed (updater download path against a
+  local HTTP server, dialog-cleanup helper, layout-independent tests); release build and
+  installer build exit 0; 1440 px screenshot shows the wrapped subtitle, wrapped pills and
+  clear card rows; v0.1.32 assets downloaded over HTTP 200 with matching SHA-256.
