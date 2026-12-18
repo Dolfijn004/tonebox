@@ -83,3 +83,21 @@
 - **Check:** `cli_args`, `cli_failure_reason`, `update_apply_pending` tests; `cargo test` 154
   passed, installer `cargo test` 6 passed, `cargo build --release` exit 0; PR #10 fixes issue #9.
   The repaired flow was verified by code, local CLI behaviour and tests, not on a live updated PC.
+
+## 2026-12-18 — Tonebox: right-click menu on the playing bar and coming up rows
+
+- **Trigger:** right-click on the song in the playing bar opens nothing, or a song row in
+  Tonebox ignores the right-click near its remove button.
+- **Cause:** the playing bar draws its song block with bare `ui.interact` calls (no context
+  menu), and a row's `resp.context_menu` only covers the row itself: child buttons on the row's
+  end and the 16 px gutter swallow the click. The queue row menu also lacked `Play` and
+  `Copy song link`, which song tables had.
+- **Next time:** keep one `song_menu` builder for tables, queue rows and the playing bar, and
+  attach it with `Response::container_context_menu` on the row or block container (a
+  hover-only `ui.interact` over the block works too) so child widgets cannot swallow it. A
+  temporary headless UI check with `TonApp::new` writes to the real `%APPDATA%\tonebox` log and
+  cache; remove those test lines or isolate the paths before committing.
+- **Check:** `cargo test` 154 passed; headless egui frames showed the menu opening on the
+  playing bar (title, artists, heart, info area) and queue row body/remove strip/gutter, outside
+  click closing it, and Play next / Add to queue / Copy song link acting; the menu on the Next
+  in queue card opens on its visible part. Live app and Spotify were not run.

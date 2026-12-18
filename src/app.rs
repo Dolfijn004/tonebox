@@ -2111,7 +2111,10 @@ impl TonApp {
                             });
                         });
                         ui.add_space(8.0);
-                        self.mini_track(ui, &t, w - 32.0);
+                        let row = ui.horizontal(|ui| {
+                            self.mini_track(ui, &t, w - 32.0);
+                        });
+                        self.song_context_menu(&row.response, &t, "");
                     });
                 });
             }
@@ -2125,40 +2128,10 @@ impl TonApp {
         }
     }
 
-    /// A song as a small row (queue, history), draggable onto a playlist, with the song menu.
+    /// A song as a small row (queue, history), draggable onto a playlist.
     fn mini_track_row(&mut self, ui: &mut Ui, t: &Track, w: f32) -> egui::Response {
         let (r, resp) = ui.allocate_exact_size(vec2(w, 56.0), Sense::click_and_drag());
         self.drag_song(&resp, t);
-        let t2 = t.clone();
-        if t2.uri.starts_with("spotify:track:") || t2.uri.starts_with("spotify:episode:") {
-            resp.context_menu(|ui| {
-                if ui.button("Play next").clicked() {
-                    self.control("playNext", json!(t2.uri));
-                    self.notify("Playing next");
-                    ui.close();
-                }
-                if ui.button("Add to queue").clicked() {
-                    self.control("queue", json!(t2.uri));
-                    self.notify("Added to queue");
-                    ui.close();
-                }
-                ui.separator();
-                self.add_to_playlist_menu(ui, &t2.uri, &t2.name);
-                self.liked_menu_item(ui, &t2.uri);
-                ui.separator();
-                if !t2.album.uri.is_empty() && ui.button("Go to album").clicked() {
-                    self.go(Route::Open(t2.album.uri.clone()));
-                    ui.close();
-                }
-                if let Some(a) = t2.artists.iter().find(|a| !a.uri.is_empty()) {
-                    if ui.button("Go to artist").clicked() {
-                        self.go(Route::Open(a.uri.clone()));
-                        ui.close();
-                    }
-                }
-                self.script_menu_items(ui, &t2.uri);
-            });
-        }
         let p = ui.painter().clone();
         if resp.hovered() {
             p.rect_filled(r, 4.0, self.c("highlight"));
@@ -2169,6 +2142,70 @@ impl TonApp {
         let a = t.artists.iter().map(|a| a.name.as_str()).collect::<Vec<_>>().join(", ");
         text_clip(&p, pos2(img.right() + 12.0, r.center().y + 3.0), Align2::LEFT_TOP, &a, regular(13.0), self.c("subtext"), w - 70.0);
         resp
+    }
+
+    /// The song menu shared by song tables, the queue rows, the small song rows and the
+    /// now-playing bar, so every place offers the same actions. `ctx` is the list or album a
+    /// table plays from; an empty `ctx` plays the song on its own.
+    fn song_menu(&mut self, ui: &mut Ui, t: &Track, ctx: &str) {
+        if ui.button("Play").clicked() {
+            if ctx.is_empty() {
+                let one = Track { uid: String::new(), idx: -1, ..t.clone() };
+                self.play("", Some(&one));
+            } else {
+                self.play(ctx, Some(t));
+            }
+            ui.close();
+        }
+        if ui.button("Play next").clicked() {
+            self.control("playNext", json!(t.uri));
+            self.notify("Playing next");
+            ui.close();
+        }
+        if ui.button("Add to queue").clicked() {
+            self.control("queue", json!(t.uri));
+            self.notify("Added to queue");
+            ui.close();
+        }
+        ui.separator();
+        self.add_to_playlist_menu(ui, &t.uri, &t.name);
+        self.liked_menu_item(ui, &t.uri);
+        if !ctx.is_empty() && !t.uid.is_empty() {
+            if let Some(pl) = self.library.iter().find(|c| c.uri == ctx && c.edit).cloned() {
+                if ui.button("Remove from this playlist").clicked() {
+                    self.edit("removeFrom", json!({"playlist": pl.uri, "uri": t.uri, "uid": t.uid}), format!("Removed from {}", pl.name), &[&pl.uri]);
+                    ui.close();
+                }
+            }
+        }
+        ui.separator();
+        if !t.album.uri.is_empty() && ui.button("Go to album").clicked() {
+            self.go(Route::Open(t.album.uri.clone()));
+            ui.close();
+        }
+        if let Some(a) = t.artists.iter().find(|a| !a.uri.is_empty()) {
+            if ui.button("Go to artist").clicked() {
+                self.go(Route::Open(a.uri.clone()));
+                ui.close();
+            }
+        }
+        if ui.button("Copy song link").clicked() {
+            let kind = if t.uri.starts_with("spotify:episode:") { "episode" } else { "track" };
+            let id = t.uri.rsplit(':').next().unwrap_or("");
+            ui.ctx().copy_text(format!("https://open.spotify.com/{kind}/{id}"));
+            ui.close();
+        }
+        self.script_menu_items(ui, &t.uri);
+    }
+
+    /// Opens the song menu on a right-click anywhere within `resp`, also on top of child
+    /// widgets such as a queue row's remove button. Only real songs and episodes get the menu.
+    fn song_context_menu(&mut self, resp: &egui::Response, t: &Track, ctx: &str) {
+        if !(t.uri.starts_with("spotify:track:") || t.uri.starts_with("spotify:episode:")) {
+            return;
+        }
+        let t2 = t.clone();
+        resp.container_context_menu(|ui| self.song_menu(ui, &t2, ctx));
     }
 
     /// Lets a song be dragged onto a playlist in Your Library (only real songs and episodes).
@@ -2218,10 +2255,11 @@ impl TonApp {
                 img: if self.state.ad { String::new() } else { self.state.img.clone() },
                 ..Default::default()
             };
-            ui.horizontal(|ui| {
+            let row = ui.horizontal(|ui| {
                 ui.add_space(16.0);
                 self.mini_track(ui, &now, w);
             });
+            self.song_context_menu(&row.response, &now, "");
         }
         ui.add_space(12.0);
         ui.horizontal(|ui| {
@@ -2243,7 +2281,7 @@ impl TonApp {
     /// under the mouse, and a double click that plays it. The row keeps its drag and song menu.
     fn queue_track_row(&mut self, ui: &mut Ui, t: &Track, w: f32) {
         const BTN: f32 = 28.0;
-        ui.horizontal(|ui| {
+        let row = ui.horizontal(|ui| {
             ui.spacing_mut().item_spacing.x = 0.0;
             ui.add_space(16.0);
             let row_w = (w - 16.0 - BTN).max(120.0);
@@ -2261,6 +2299,8 @@ impl TonApp {
                 }
             }
         });
+        // The whole row opens the menu, also above the remove button on its right.
+        self.song_context_menu(&row.response, t, "");
     }
 
     fn recent_list(&mut self, ui: &mut Ui, w: f32) {
@@ -2277,7 +2317,7 @@ impl TonApp {
             });
         }
         for t in self.recent.clone() {
-            ui.horizontal(|ui| {
+            let row = ui.horizontal(|ui| {
                 ui.add_space(16.0);
                 // A song from the history plays on its own, as in Spotify's own list.
                 if self.mini_track_row(ui, &t, w).double_clicked() {
@@ -2285,6 +2325,7 @@ impl TonApp {
                     self.play("", Some(&one));
                 }
             });
+            self.song_context_menu(&row.response, &t, "");
         }
     }
 

@@ -249,50 +249,7 @@ impl TonApp {
                 self.selected = Some(format!("{}#{}", t.uri, i));
             }
             let t2 = t.clone();
-            resp.context_menu(|ui| {
-                if ui.button("Play").clicked() {
-                    self.play(ctx, Some(&t2));
-                    ui.close();
-                }
-                if ui.button("Play next").clicked() {
-                    self.control("playNext", json!(t2.uri));
-                    self.notify("Playing next");
-                    ui.close();
-                }
-                if ui.button("Add to queue").clicked() {
-                    self.control("queue", json!(t2.uri));
-                    self.notify("Added to queue");
-                    ui.close();
-                }
-                ui.separator();
-                self.add_to_playlist_menu(ui, &t2.uri, &t2.name);
-                self.liked_menu_item(ui, &t2.uri);
-                if !t2.uid.is_empty() {
-                    if let Some(pl) = self.library.iter().find(|c| c.uri == ctx && c.edit).cloned() {
-                        if ui.button("Remove from this playlist").clicked() {
-                            self.edit("removeFrom", json!({"playlist": pl.uri, "uri": t2.uri, "uid": t2.uid}), format!("Removed from {}", pl.name), &[&pl.uri]);
-                            ui.close();
-                        }
-                    }
-                }
-                ui.separator();
-                if !t2.album.uri.is_empty() && ui.button("Go to album").clicked() {
-                    self.go(Route::Open(t2.album.uri.clone()));
-                    ui.close();
-                }
-                if let Some(a) = t2.artists.iter().find(|a| !a.uri.is_empty()) {
-                    if ui.button("Go to artist").clicked() {
-                        self.go(Route::Open(a.uri.clone()));
-                        ui.close();
-                    }
-                }
-                if ui.button("Copy song link").clicked() {
-                    let id = t2.uri.rsplit(':').next().unwrap_or("");
-                    ui.ctx().copy_text(format!("https://open.spotify.com/track/{id}"));
-                    ui.close();
-                }
-                self.script_menu_items(ui, &t2.uri);
-            });
+            resp.context_menu(|ui| self.song_menu(ui, &t2, ctx));
         }
     }
 
