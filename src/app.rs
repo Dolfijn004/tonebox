@@ -1169,37 +1169,27 @@ impl TonApp {
         }
         let dl_snap = self.update_download.as_ref().and_then(|s| s.lock().ok().map(|g| g.clone()));
         if let Some(dl) = dl_snap {
-            if dl.finished && dl.succeeded && !self.update_setup_launched {
-                self.update_setup_launched = true;
-                if let Some(path) = dl.file_path {
-                    match updater::launch_installer(&path) {
-                        Ok(()) => {
-                            // The installer now runs on its own: forget the finished download, so a
-                            // second look at the dialog shows the normal state, not a frozen bar.
-                            self.update_download = None;
-                            self.update_setup_launched = false;
-                            self.update_error = None;
-                            self.update_dialog_open = false;
-                            self.notice = Some(("Tonebox Setup started — follow the installer to finish updating.".into(), Instant::now()));
-                        }
-                        Err(err) => {
-                            self.update_download = None;
-                            self.update_setup_launched = false;
-                            self.update_error = Some(err.clone());
-                            self.notice = Some((err, Instant::now()));
-                        }
-                    }
-                } else {
+            match update_finish(&dl, self.update_setup_launched, updater::launch_installer) {
+                UpdateFinish::Started => {
+                    // The installer now runs on its own: forget the finished download, so a
+                    // second look at the dialog shows the normal state, not a frozen bar.
                     self.update_download = None;
                     self.update_setup_launched = false;
+                    self.update_error = None;
+                    self.update_dialog_open = false;
+                    self.notice = Some(("Tonebox Setup started — follow the installer to finish updating.".into(), Instant::now()));
                 }
-            } else if dl.finished && !dl.succeeded {
-                self.update_download = None;
-                self.update_setup_launched = false;
-                if let Some(err) = dl.error {
+                UpdateFinish::Failed(err) => {
+                    self.update_download = None;
+                    self.update_setup_launched = false;
                     self.update_error = Some(err.clone());
                     self.notice = Some((err, Instant::now()));
                 }
+                UpdateFinish::Cleared => {
+                    self.update_download = None;
+                    self.update_setup_launched = false;
+                }
+                UpdateFinish::Nothing => {}
             }
         }
     }
@@ -2376,6 +2366,38 @@ impl TonApp {
     }
 }
 
+/// What a finished update download asks the update dialog to do.
+#[derive(Debug, PartialEq)]
+enum UpdateFinish {
+    Started,
+    Failed(String),
+    Cleared,
+    Nothing,
+}
+
+fn update_finish(
+    dl: &updater::DownloadProgress,
+    launched: bool,
+    launch: impl FnOnce(&std::path::Path) -> Result<(), String>,
+) -> UpdateFinish {
+    if dl.finished && dl.succeeded && !launched {
+        match dl.file_path.as_deref() {
+            Some(path) => match launch(path) {
+                Ok(()) => UpdateFinish::Started,
+                Err(err) => UpdateFinish::Failed(err),
+            },
+            None => UpdateFinish::Cleared,
+        }
+    } else if dl.finished && !dl.succeeded {
+        match dl.error.clone() {
+            Some(err) => UpdateFinish::Failed(err),
+            None => UpdateFinish::Cleared,
+        }
+    } else {
+        UpdateFinish::Nothing
+    }
+}
+
 fn content_pad(w: f32) -> f32 {
     // --content-spacing: clamp(16px, 16px + (width - 600px) / 424 * 8, 24px)
     (16.0 + (w - 600.0) / 424.0 * 8.0).clamp(16.0, 24.0)
@@ -3042,5 +3064,56 @@ impl TonApp {
             }
         }
         ctx.request_repaint();
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn finished(succeeded: bool, error: Option<&str>, path: Option<&str>) -> updater::DownloadProgress {
+        updater::DownloadProgress {
+            running: false,
+            finished: true,
+            succeeded,
+            cancelled: false,
+            phase: String::new(),
+            downloaded: 100,
+            total: 100,
+            file_path: path.map(PathBuf::from),
+            error: error.map(str::to_string),
+        }
+    }
+
+    #[test]
+    fn a_started_setup_clears_the_update_dialog_state() {
+        let dl = finished(true, None, Some(r"C:\Temp\Tonebox-Setup.exe"));
+        let started = update_finish(&dl, false, |p| {
+            assert_eq!(p, std::path::Path::new(r"C:\Temp\Tonebox-Setup.exe"));
+            Ok(())
+        });
+        assert_eq!(started, UpdateFinish::Started);
+        // After the launch the dialog state is cleared, so the next poll does nothing.
+        assert_eq!(update_finish(&dl, true, |_| panic!("must not launch twice")), UpdateFinish::Nothing);
+        // A launch error stays in the dialog as the error line.
+        let failed = update_finish(&dl, false, |_| Err("Could not start Tonebox Setup: no".into()));
+        assert_eq!(failed, UpdateFinish::Failed("Could not start Tonebox Setup: no".into()));
+        // A finished download without a file just clears the progress bar.
+        let no_path = finished(true, None, None);
+        assert_eq!(update_finish(&no_path, false, |_| Ok(())), UpdateFinish::Cleared);
+    }
+
+    #[test]
+    fn a_failed_download_turns_into_the_dialog_error() {
+        let msg = "The update checksum file is missing (HTTP 404), so Tonebox did not download or install the update. Try again later.";
+        let dl = finished(false, Some(msg), None);
+        assert_eq!(update_finish(&dl, false, |_| Ok(())), UpdateFinish::Failed(msg.to_string()));
+        assert_eq!(update_finish(&finished(false, None, None), false, |_| Ok(())), UpdateFinish::Cleared);
+        let running = updater::DownloadProgress {
+            running: true,
+            finished: false,
+            ..finished(false, None, None)
+        };
+        assert_eq!(update_finish(&running, false, |_| Ok(())), UpdateFinish::Nothing);
     }
 }

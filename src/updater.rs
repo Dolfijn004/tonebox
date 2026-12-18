@@ -844,4 +844,208 @@ mod tests {
         assert!(download_size_problem(99, Some(100)).unwrap().contains("99 of 100"));
         assert!(download_size_problem(101, Some(100)).unwrap().contains("101 of 100"));
     }
+
+    // The real download path against a local HTTP server: no GitHub, no installer started.
+
+    #[derive(Clone)]
+    struct Reply {
+        status: u16,
+        declared: Option<u64>,
+        body: Vec<u8>,
+    }
+
+    fn ok(body: &[u8]) -> Reply {
+        Reply { status: 200, declared: None, body: body.to_vec() }
+    }
+
+    fn not_found() -> Reply {
+        Reply { status: 404, declared: Some(0), body: Vec::new() }
+    }
+
+    struct FakeServer {
+        port: u16,
+        hits: Arc<Mutex<Vec<String>>>,
+        stop: Arc<std::sync::atomic::AtomicBool>,
+        handle: Option<std::thread::JoinHandle<()>>,
+    }
+
+    impl FakeServer {
+        fn start(sha: Reply, exe: Reply) -> FakeServer {
+            use std::io::{Read as _, Write as _};
+            use std::net::TcpListener;
+            use std::sync::atomic::{AtomicBool, Ordering};
+            let listener = TcpListener::bind("127.0.0.1:0").unwrap();
+            let port = listener.local_addr().unwrap().port();
+            listener.set_nonblocking(true).unwrap();
+            let hits = Arc::new(Mutex::new(Vec::new()));
+            let stop = Arc::new(AtomicBool::new(false));
+            let (h, s) = (Arc::clone(&hits), Arc::clone(&stop));
+            let handle = std::thread::spawn(move || {
+                while !s.load(Ordering::SeqCst) {
+                    match listener.accept() {
+                        Ok((mut stream, _)) => {
+                            let mut buf = [0u8; 4096];
+                            let n = stream.read(&mut buf).unwrap_or(0);
+                            let req = String::from_utf8_lossy(&buf[..n]);
+                            let path = req.lines().next().and_then(|l| l.split_whitespace().nth(1)).unwrap_or("").to_string();
+                            h.lock().unwrap().push(path.clone());
+                            let reply = if path.ends_with(".sha256") { &sha } else { &exe };
+                            let reason = if reply.status == 200 { "OK" } else { "Not Found" };
+                            let head = format!(
+                                "HTTP/1.1 {} {}\r\nContent-Length: {}\r\nConnection: close\r\n\r\n",
+                                reply.status,
+                                reason,
+                                reply.declared.unwrap_or(reply.body.len() as u64)
+                            );
+                            let _ = stream.write_all(head.as_bytes());
+                            let _ = stream.write_all(&reply.body);
+                            let _ = stream.flush();
+                        }
+                        Err(e) if e.kind() == std::io::ErrorKind::WouldBlock => {
+                            std::thread::sleep(Duration::from_millis(5));
+                        }
+                        Err(_) => break,
+                    }
+                }
+            });
+            FakeServer { port, hits, stop, handle: Some(handle) }
+        }
+
+        fn url(&self, name: &str) -> String {
+            format!("http://127.0.0.1:{}/{name}", self.port)
+        }
+
+        fn hits(&self) -> Vec<String> {
+            self.hits.lock().unwrap().clone()
+        }
+    }
+
+    impl Drop for FakeServer {
+        fn drop(&mut self) {
+            self.stop.store(true, std::sync::atomic::Ordering::SeqCst);
+            let _ = std::net::TcpStream::connect(("127.0.0.1", self.port));
+            if let Some(h) = self.handle.take() {
+                let _ = h.join();
+            }
+        }
+    }
+
+    fn local_release(server: &FakeServer, version: &str, installer_size: u64) -> ReleaseInfo {
+        let file = format!("Tonebox-Setup-{version}.exe");
+        ReleaseInfo {
+            version: version.to_string(),
+            title: format!("Tonebox {version}"),
+            changelog: String::new(),
+            published_at: String::new(),
+            html_url: String::new(),
+            installer_name: Some(file.clone()),
+            installer_url: Some(server.url(&file)),
+            installer_size,
+            sha256_url: Some(server.url(&format!("{file}.sha256"))),
+        }
+    }
+
+    fn fresh_state() -> Arc<Mutex<DownloadProgress>> {
+        Arc::new(Mutex::new(DownloadProgress {
+            running: true,
+            finished: false,
+            succeeded: false,
+            cancelled: false,
+            phase: String::new(),
+            downloaded: 0,
+            total: 0,
+            file_path: None,
+            error: None,
+        }))
+    }
+
+    /// Runs the real download path and removes the cache folder it used afterwards.
+    fn try_download(version: &str, server: &FakeServer, installer_size: u64) -> (Result<PathBuf, String>, PathBuf) {
+        let dir = dirs::cache_dir()
+            .unwrap_or_else(std::env::temp_dir)
+            .join("tonebox")
+            .join("updates")
+            .join(format!("v{version}"));
+        let _ = fs::remove_dir_all(&dir);
+        let release = local_release(server, version, installer_size);
+        let state = fresh_state();
+        let ctx = egui::Context::default();
+        let res = download_and_verify_blocking(&release, &state, &ctx);
+        (res, dir)
+    }
+
+    #[test]
+    fn a_download_stops_before_the_installer_without_a_good_checksum() {
+        let file = "Tonebox-Setup-0.0.0-test-missing-sha.exe";
+        let server = FakeServer::start(not_found(), ok(b"installer bytes"));
+        let (res, dir) = try_download("0.0.0-test-missing-sha", &server, 0);
+        let err = res.expect_err("a missing .sha256 must stop the download");
+        assert!(err.contains("checksum file is missing") && err.contains("did not download or install"), "{err}");
+        let hits = server.hits();
+        assert_eq!(hits.len(), 1, "only the .sha256 URL is requested: {hits:?}");
+        assert!(hits[0].ends_with(&format!("/{file}.sha256")), "{:?}", hits[0]);
+        assert!(!dir.join(file).exists());
+        let _ = fs::remove_dir_all(&dir);
+
+        let file = "Tonebox-Setup-0.0.0-test-bad-sha.exe";
+        let server = FakeServer::start(ok(b"not a checksum\n"), ok(b"installer bytes"));
+        let (res, dir) = try_download("0.0.0-test-bad-sha", &server, 0);
+        let err = res.expect_err("a malformed .sha256 must stop the download");
+        assert!(err.contains("not valid") && err.contains("did not download or install"), "{err}");
+        assert_eq!(server.hits().len(), 1, "the installer is not requested: {:?}", server.hits());
+        assert!(!dir.join(file).exists());
+        let _ = fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn a_short_or_truncated_download_leaves_no_installer_behind() {
+        let payload = b"0123456789";
+        let mut hash = Sha256::new();
+        hash.update(payload);
+        let sha_text = format!("{}  Tonebox-Setup-0.0.0-test.exe\n", hash.finalize_hex());
+
+        // A full HTTP response that is shorter than the release's declared installer size.
+        let server = FakeServer::start(ok(sha_text.as_bytes()), ok(payload));
+        let (res, dir) = try_download("0.0.0-test-short-size", &server, 10_000);
+        let err = res.expect_err("a size mismatch must stop the update");
+        assert!(err.contains("Incomplete download (10 of 10000 bytes)"), "{err}");
+        assert_eq!(server.hits().len(), 2);
+        assert!(!dir.join("Tonebox-Setup-0.0.0-test-short-size.exe").exists());
+        assert!(!dir.join("Tonebox-Setup-0.0.0-test-short-size.exe.part").exists());
+        let _ = fs::remove_dir_all(&dir);
+
+        // A connection that closes after 5 of the 1000 declared bytes.
+        let trunc = Reply { status: 200, declared: Some(1000), body: b"short".to_vec() };
+        let server = FakeServer::start(ok(sha_text.as_bytes()), trunc);
+        let (res, dir) = try_download("0.0.0-test-truncated", &server, 0);
+        let err = res.expect_err("a truncated body must stop the update");
+        assert!(err.contains("Incomplete download") || err.contains("Network read error"), "{err}");
+        assert!(!dir.join("Tonebox-Setup-0.0.0-test-truncated.exe").exists());
+        assert!(!dir.join("Tonebox-Setup-0.0.0-test-truncated.exe.part").exists());
+        let _ = fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn a_verified_download_succeeds_and_a_wrong_hash_does_not() {
+        let payload = b"real installer bytes";
+        let mut hash = Sha256::new();
+        hash.update(payload);
+        let good = format!("{}  Tonebox-Setup-0.0.0-test.exe\n", hash.finalize_hex());
+
+        let server = FakeServer::start(ok(good.as_bytes()), ok(payload));
+        let (res, dir) = try_download("0.0.0-test-good", &server, 0);
+        let path = res.expect("matching size and hash must succeed");
+        assert_eq!(fs::read(&path).unwrap(), payload);
+        assert_eq!(path.file_name().and_then(|n| n.to_str()), Some("Tonebox-Setup-0.0.0-test-good.exe"));
+        let _ = fs::remove_dir_all(&dir);
+
+        let other = format!("{}  Tonebox-Setup-0.0.0-test.exe\n", "0".repeat(64));
+        let server = FakeServer::start(ok(other.as_bytes()), ok(payload));
+        let (res, dir) = try_download("0.0.0-test-wrong-hash", &server, 0);
+        let err = res.expect_err("a hash mismatch must stop the update");
+        assert!(err.contains("SHA-256 mismatch"), "{err}");
+        assert!(!dir.join("Tonebox-Setup-0.0.0-test-wrong-hash.exe").exists());
+        assert!(!dir.join("Tonebox-Setup-0.0.0-test-wrong-hash.exe.part").exists());
+        let _ = fs::remove_dir_all(&dir);
+    }
 }
