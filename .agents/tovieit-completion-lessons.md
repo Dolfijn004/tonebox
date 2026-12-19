@@ -194,3 +194,17 @@
   `saving_an_own_playlist_keeps_it_and_does_not_remove_it` and
   `a_refused_library_write_rolls_back_to_the_state_spotify_still_has`; `node --check
   src/bridge.js` and `cargo check` exit 0. Not live-tested in the app.
+
+## 2026-12-19 — Tonebox bridge: test internal Spotify calls against the real bridge.js
+
+- **Trigger:** a feature depends on an undocumented Spicetify/Spotify internal call
+  (`playlistextender`, `getAudioData`, queue internals) and live calls on the user's account are
+  not allowed.
+- **Next time:** keep parsing, feature detection and caching in `src/bridge.js`, run
+  `node --check`, and exercise the real file in Node with a mocked `Spicetify` (primary shape,
+  fallback, cache hit) before wiring the UI. Report live endpoint shape and rate limits as
+  unverified. `getAudioData` returns audio-analysis data (tempo, loudness, key), not
+  valence/danceability/energy, so score with labelled proxies.
+- **Check:** mocked Node test printed `BRIDGE_REC_TEST_OK` (primary + fallback + audio cache),
+  `node --check src/bridge.js` exit 0, `cargo test --quiet` 203 passed, `cargo check --quiet`
+  exit 0; live Spotify was not called.
