@@ -179,3 +179,17 @@
   `BUILD_EXIT=0` and SHA-256 `7A3E83B1…0E54`; both v0.1.33 assets returned HTTP 200 with the
   same size (18,437,120 bytes) and hash; installer and app exe reported version 0.1.33; no
   AI attribution in the release body.
+
+## 2026-12-19 — Tonebox collection Save pill: membership toggle and ownership
+
+- **Trigger:** a collection page (playlist, album or artist) needs its Save/Saved pill to toggle
+  Your Library membership, especially for an own playlist after it left the library.
+- **Next time:** read `own` from the playlist page data (`src/bridge.js` playlist metadata), not
+  only from the Your Library card: that card disappears once the playlist is unfollowed. Toggle
+  with the plain `libAdd`/`libRemove` ops (library membership only), show the change at once in a
+  pending `LibraryToggle`, roll the library list back on a matching `Evt::LibraryEditFailed`, and
+  confirm against the next `Evt::Library` so the pill cannot stick on a wrong state.
+- **Check:** `cargo test --quiet` 172 passed, including
+  `saving_an_own_playlist_keeps_it_and_does_not_remove_it` and
+  `a_refused_library_write_rolls_back_to_the_state_spotify_still_has`; `node --check
+  src/bridge.js` and `cargo check` exit 0. Not live-tested in the app.
