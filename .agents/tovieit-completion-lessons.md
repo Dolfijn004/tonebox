@@ -180,16 +180,17 @@
   same size (18,437,120 bytes) and hash; installer and app exe reported version 0.1.33; no
   AI attribution in the release body.
 
-## 2026-12-19 — Tonebox collection Save pill: membership toggle and ownership
+## 2026-12-19 — Tonebox collection Save pill: ownership and no remove path
 
-- **Trigger:** a collection page (playlist, album or artist) needs its Save/Saved pill to toggle
-  Your Library membership, especially for an own playlist after it left the library.
+- **Trigger:** a collection page (playlist, album or artist) shows a Save/Saved pill; an own
+  playlist must not get a path that takes it out of Your Library.
 - **Next time:** read `own` from the playlist page data (`src/bridge.js` playlist metadata), not
-  only from the Your Library card: that card disappears once the playlist is unfollowed. Toggle
-  with the plain `libAdd`/`libRemove` ops (library membership only), show the change at once in a
-  pending `LibraryToggle`, roll the library list back on a matching `Evt::LibraryEditFailed`, and
-  confirm against the next `Evt::Library` so the pill cannot stick on a wrong state.
-- **Check:** `cargo test --quiet` 172 passed, including
+  only from the Your Library card: that card disappears once the playlist is unfollowed. Own
+  playlists get a non-clickable `Saved` status in the library and only `Save` when outside; other
+  people's playlists, albums and artists keep the toggle. Keep `libAdd`/`libRemove`
+  membership-only (never delete a playlist), show a click at once in a pending `LibraryToggle`,
+  roll back on a matching `Evt::LibraryEditFailed`, and confirm against the next `Evt::Library`.
+- **Check:** `cargo test --quiet` 173 passed, including `an_own_playlist_has_no_remove_action`,
   `saving_an_own_playlist_keeps_it_and_does_not_remove_it` and
   `a_refused_library_write_rolls_back_to_the_state_spotify_still_has`; `node --check
   src/bridge.js` and `cargo check` exit 0. Not live-tested in the app.
