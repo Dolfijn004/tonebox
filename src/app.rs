@@ -53,6 +53,52 @@ struct DragSongs {
     label: String,
 }
 
+/// One Save/Saved click on a collection page, shown before Spotify confirmed it. The library list
+/// from before the click is kept here so a refused write can put everything back.
+struct LibraryToggle {
+    uri: String,
+    save: bool,
+    before: Vec<Card>,
+}
+
+impl LibraryToggle {
+    /// Show the membership change at once. `card` is added when an item is saved and not yet in
+    /// the list. Returns None when the list already has the wanted state, so nothing is sent.
+    /// Only the library list changes: a playlist and its songs are never touched.
+    fn start(library: &mut Vec<Card>, uri: &str, save: bool, card: Option<Card>) -> Option<Self> {
+        let has = library.iter().any(|c| c.uri == uri);
+        if save == has {
+            return None;
+        }
+        let before = library.clone();
+        if save {
+            library.push(card?);
+        } else {
+            library.retain(|c| c.uri != uri);
+        }
+        Some(LibraryToggle { uri: uri.to_string(), save, before })
+    }
+
+    /// Put the library back as Spotify still has it, after a refused write.
+    fn rollback(self, library: &mut Vec<Card>) {
+        *library = self.before;
+    }
+
+    fn matches(&self, save: bool, uri: &str) -> bool {
+        self.save == save && self.uri == uri
+    }
+}
+
+/// The bridge op for a library toggle. Both only change Your Library membership; neither deletes
+/// a playlist nor changes its songs.
+fn library_edit_op(save: bool) -> &'static str {
+    if save {
+        "libAdd"
+    } else {
+        "libRemove"
+    }
+}
+
 // Layout numbers (see MECHANICS.md for where each comes from).
 /// Lean passes that also force a garbage collection (the first ~minute after start-up).
 const LEAN_GC_ROUNDS: u32 = 2;
@@ -375,6 +421,8 @@ pub struct TonApp {
     seek_drag: Option<f32>,
     vol_drag: Option<(f32, Instant)>,
     selected: Option<String>,
+    /// A Save/Saved click shown before Spotify confirmed it, so a failed library write rolls back.
+    library_toggle: Option<LibraryToggle>,
     /// `(ok, line)`: whether every step of the last Spicetify command worked, and the line to show.
     cli_out: Arc<Mutex<Option<(bool, String)>>>,
 
@@ -606,6 +654,7 @@ impl TonApp {
             seek_drag: None,
             vol_drag: None,
             selected: None,
+            library_toggle: None,
             cli_out: Arc::new(Mutex::new(None)),
             cli_busy: Arc::new(AtomicBool::new(false)),
             cli_apply: Arc::new(AtomicBool::new(false)),
@@ -1023,6 +1072,21 @@ impl TonApp {
         self.bridge.send(Cmd::Edit { op, arg, done: done.into(), reload });
     }
 
+    /// Save or remove an item from Your Library. The pill and the sidebar change at once, and
+    /// roll back when Spotify refuses the write. Only membership changes; a playlist and its
+    /// songs stay in Spotify, so removing an own playlist can be undone by saving it again.
+    fn toggle_library_saved(&mut self, uri: &str, save: bool, card: Option<Card>) {
+        if self.library_toggle.is_some() {
+            return;
+        }
+        let Some(toggle) = LibraryToggle::start(&mut self.library, uri, save, card) else {
+            return;
+        };
+        let done = if save { "Saved to Your Library" } else { "Removed from Your Library" };
+        self.library_toggle = Some(toggle);
+        self.edit(library_edit_op(save), json!(uri), done, &[]);
+    }
+
     /// Playlists songs can be added to (your own and collaborative ones), as the sidebar lists them.
     fn editable_playlists(&self) -> Vec<Card> {
         self.library.iter().filter(|c| c.kind == "playlist" && c.edit).cloned().collect()
@@ -1314,9 +1378,27 @@ impl TonApp {
                 }
                 Evt::Library(l) => {
                     trace("live library");
+                    if let Some(t) = self.library_toggle.take() {
+                        let has = l.iter().any(|c| c.uri == t.uri);
+                        if has != t.save {
+                            // Spotify accepted the call but its own list says otherwise: keep that
+                            // list and drop the pending toggle so the pill tells the truth.
+                            self.notify("Spotify did not change Your Library");
+                        }
+                    }
                     self.library = l;
                     self.library_loaded = true;
                     self.cache_dirty = true;
+                }
+                Evt::LibraryEditFailed(save, uri) => {
+                    if let Some(t) = self.library_toggle.take() {
+                        if t.matches(save, &uri) {
+                            t.rollback(&mut self.library);
+                            self.cache_dirty = true;
+                        } else {
+                            self.library_toggle = Some(t);
+                        }
+                    }
                 }
                 Evt::Page(uri, r) => {
                     if let Err(e) = &r {
@@ -3136,5 +3218,55 @@ mod tests {
         let (left, right) = panel_sizes(1000.0, true, 520.0);
         assert_eq!(left, 300.0);
         assert!(right.unwrap() <= 280.5 && right.unwrap() >= 279.5);
+    }
+
+    #[test]
+    fn saving_an_own_playlist_keeps_it_and_does_not_remove_it() {
+        let own = Card {
+            kind: "playlist".into(),
+            uri: "spotify:playlist:mine".into(),
+            name: "Happy HxH".into(),
+            edit: true,
+            own: true,
+            ..Default::default()
+        };
+        let keep = Card { uri: "spotify:album:keep".into(), name: "Keep".into(), ..Default::default() };
+        let mut library = vec![keep.clone()];
+        // The own playlist was taken out of Your Library and its page still shows Save. Saving
+        // it adds it back as one own playlist and leaves every other library item alone.
+        let toggle = LibraryToggle::start(&mut library, &own.uri, true, Some(own.clone())).expect("save starts");
+        assert!(toggle.save);
+        assert_eq!(library.iter().filter(|c| c.uri == own.uri).count(), 1);
+        assert!(library.iter().any(|c| c.uri == own.uri && c.own), "the own playlist is saved");
+        assert!(library.iter().any(|c| c.uri == keep.uri), "other items stay");
+        // A repeated Save for the saved own playlist is a no-op and never turns into a remove.
+        assert!(LibraryToggle::start(&mut library, &own.uri, true, Some(own.clone())).is_none());
+        assert!(library.iter().any(|c| c.uri == own.uri), "saving twice removes nothing");
+        // Both toggle directions use the library membership ops, never deletePlaylist.
+        assert_eq!(library_edit_op(true), "libAdd");
+        assert_eq!(library_edit_op(false), "libRemove");
+    }
+
+    #[test]
+    fn a_refused_library_write_rolls_back_to_the_state_spotify_still_has() {
+        let album = Card { kind: "album".into(), uri: "spotify:album:a".into(), name: "A".into(), ..Default::default() };
+        let mut library = vec![album.clone()];
+        // Removing shows at once; a refused write puts the album back.
+        let toggle = LibraryToggle::start(&mut library, &album.uri, false, None).expect("remove starts");
+        assert!(library.is_empty());
+        assert!(toggle.matches(false, &album.uri));
+        assert!(!toggle.matches(true, &album.uri));
+        assert!(!toggle.matches(false, "spotify:album:other"));
+        toggle.rollback(&mut library);
+        assert_eq!(library.len(), 1);
+        assert_eq!(library[0].uri, album.uri);
+        // Saving shows at once; a refused write removes the optimistic card again.
+        let own = Card { uri: "spotify:playlist:mine".into(), name: "Mine".into(), own: true, edit: true, ..Default::default() };
+        let toggle = LibraryToggle::start(&mut library, &own.uri, true, Some(own.clone())).expect("save starts");
+        assert!(library.iter().any(|c| c.uri == own.uri));
+        assert!(!toggle.matches(false, &own.uri));
+        toggle.rollback(&mut library);
+        assert!(!library.iter().any(|c| c.uri == own.uri));
+        assert_eq!(library.len(), 1);
     }
 }

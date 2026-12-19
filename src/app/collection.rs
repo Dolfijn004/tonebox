@@ -26,6 +26,10 @@ impl TonApp {
             }
         };
         let liked = uri == "spotify:collection:tracks";
+        // Ownership must survive the playlist leaving Your Library: the page menu still needs
+        // Rename and Delete, and saving it again must add an own playlist back as one.
+        let own_playlist = uri.starts_with("spotify:playlist:")
+            && (data.own || self.library.iter().any(|c| c.uri == data.ctx && c.own));
         let avg = data.img.split('|').next().and_then(|u| self.images.get(u)).map(|(_, c)| c);
         let base = if liked { mix(self.c("accent"), Color32::from_rgb(80, 56, 160), 0.5) } else { avg.unwrap_or(self.c("card")) };
         self.header_gradient(ui, base, 420.0);
@@ -46,7 +50,7 @@ impl TonApp {
             let tx = img.right() + 24.0;
             let tw = hrect.right() - tx - pad;
             text_clip(&p, pos2(tx, img.top() + 40.0), Align2::LEFT_TOP, &data.sub, regular(14.0), text, tw);
-            let title_size = if data.name.chars().count() < 14 { 72.0 } else if data.name.chars().count() < 26 { 48.0 } else { 32.0 };
+            let title_size = Self::header_title_size(|size| p.layout_no_wrap(data.name.clone(), bold(size), text).size().x <= tw);
             text_wrap(&p, pos2(tx, img.top() + 62.0), &data.name, bold(title_size), text, tw, 2);
             let total: f64 = data.tracks.iter().map(|t| t.ms).sum();
             let mut meta = vec![];
@@ -89,17 +93,40 @@ impl TonApp {
                         "Save"
                     };
                     let fill = self.c("main-elevated");
-                    if pill(ui, label, fill, text, Some(with_alpha(sub, 0.5))).clicked() {
-                        if saved {
-                            self.edit("libRemove", json!(data.ctx), "Removed from Your Library", &[]);
+                    let hint = if artist {
+                        if saved { "Unfollow this artist" } else { "Follow this artist" }
+                    } else if saved {
+                        "Remove from Your Library. It stays in Spotify."
+                    } else {
+                        "Save to Your Library"
+                    };
+                    if pill(ui, label, fill, text, Some(with_alpha(sub, 0.5))).on_hover_text(hint).clicked() {
+                        let kind = if uri.starts_with("spotify:playlist:") {
+                            "playlist"
+                        } else if uri.starts_with("spotify:album:") {
+                            "album"
+                        } else if uri.starts_with("spotify:artist:") {
+                            "artist"
                         } else {
-                            self.edit("libAdd", json!(data.ctx), "Saved to Your Library", &[]);
-                        }
+                            ""
+                        };
+                        let card_sub = if data.owner.is_empty() { data.sub.clone() } else { format!("{} • {}", data.sub, data.owner) };
+                        let card = Card {
+                            kind: kind.into(),
+                            uri: data.ctx.clone(),
+                            name: data.name.clone(),
+                            sub: card_sub,
+                            img: data.img.clone(),
+                            pinned: false,
+                            edit: own_playlist,
+                            own: own_playlist,
+                        };
+                        self.toggle_library_saved(&data.ctx, !saved, Some(card));
                     }
                 }
                 // A playlist's own menu: copy it, or rename or delete it when it is yours.
                 if uri.starts_with("spotify:playlist:") {
-                    let own = self.library.iter().find(|c| c.uri == data.ctx).is_some_and(|c| c.own);
+                    let own = own_playlist;
                     let mut ask_rename = false;
                     let mut ask_delete = false;
                     ui.menu_button(egui::RichText::new("•••").font(bold(15.0)).color(sub), |ui| {
@@ -152,6 +179,18 @@ impl TonApp {
             }
             ui.add_space(32.0);
         });
+    }
+
+    /// Title size for a collection header: 72, 48 or 32 px, whichever keeps the name on one line
+    /// in the available width. 32 px may wrap to two lines, which still ends above the meta
+    /// line; a 72 px title at a narrow width used to wrap into the meta line below it.
+    fn header_title_size(fits: impl Fn(f32) -> bool) -> f32 {
+        for size in [72.0, 48.0, 32.0] {
+            if fits(size) {
+                return size;
+            }
+        }
+        32.0
     }
 
     #[allow(clippy::too_many_arguments)]
@@ -341,4 +380,21 @@ impl TonApp {
         });
     }
 
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn a_narrow_collection_header_picks_a_title_size_that_clears_the_meta_line() {
+        // Width a 72 px name needs on one line: 600 px. A narrow centre offers 260 px, so 72 px
+        // used to wrap; 48 px or 32 px keeps it on one line and above the meta line.
+        let fits = |size: f32| size * 8.0 <= 260.0;
+        assert_eq!(TonApp::header_title_size(fits), 32.0);
+        assert!(TonApp::header_title_size(|size| size * 8.0 <= 400.0) == 48.0);
+        assert!(TonApp::header_title_size(|size| size * 8.0 <= 600.0) == 72.0);
+        // Even when nothing fits, the fallback is 32 px, whose two lines end above the meta line.
+        assert_eq!(TonApp::header_title_size(|_| false), 32.0);
+    }
 }

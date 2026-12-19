@@ -11,7 +11,7 @@ use serde_json::{Value, json};
 use tungstenite::{Message, WebSocket};
 
 const HELPER: &str = include_str!("bridge.js");
-pub const HELPER_VERSION: u32 = 15;
+pub const HELPER_VERSION: u32 = 16;
 pub const DEFAULT_PORT: u16 = 9222;
 /// The player is read when something is due, not on a fast timer: right after a command, just
 /// after the playing track (or ad) should end, and otherwise every STATE_IDLE_MS (to catch changes
@@ -176,6 +176,9 @@ pub struct Collection {
     pub tracks: Vec<Track>,
     #[serde(default)]
     pub related: Vec<Card>,
+    /// The signed-in person owns this playlist.
+    #[serde(default)]
+    pub own: bool,
 }
 
 #[derive(Clone, Debug, Default, Deserialize, Serialize)]
@@ -283,6 +286,8 @@ pub enum Evt {
     Info(Info),
     State(PlayerState),
     Library(Vec<Card>),
+    /// Spotify refused a library save (true) or remove for this URI; the window rolls back.
+    LibraryEditFailed(bool, String),
     Page(String, Result<Collection, String>),
     Search(String, Result<SearchResult, String>),
     Queue(Vec<Track>),
@@ -568,7 +573,14 @@ impl Worker {
                             self.handle(Cmd::Open(uri))?;
                         }
                     }
-                    Err(e) => self.emit(Evt::Notice(format!("Spotify refused: {e}"))),
+                    Err(e) => {
+                        if op == "libAdd" || op == "libRemove" {
+                            self.emit(Evt::LibraryEditFailed(op == "libAdd", arg.as_str().unwrap_or("").to_string()));
+                            self.emit(Evt::Notice(format!("Spotify refused: {e}. Your Library is unchanged.")));
+                        } else {
+                            self.emit(Evt::Notice(format!("Spotify refused: {e}")));
+                        }
+                    }
                 }
             }
             Cmd::WindowState(state) => {

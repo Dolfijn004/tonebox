@@ -120,7 +120,8 @@ window.__tonebox = (() => {
         Spicetify.Platform.PlaylistAPI.getMetadata(uri).catch(() => ({})),
         Spicetify.Platform.PlaylistAPI.getContents(uri, { limit: 1000 }),
       ]);
-      return { name: m.name || "", sub: "Playlist", desc: m.description || "", owner: m.owner?.displayName || m.owner?.name || "", img: firstImg(m.images), ctx: uri, tracks: (c.items || []).map(fromPlatformTrack) };
+      const own = !!(m.isOwnedBySelf || (m.owner?.username && Spicetify.Platform.username && m.owner.username === Spicetify.Platform.username));
+      return { name: m.name || "", sub: "Playlist", desc: m.description || "", owner: m.owner?.displayName || m.owner?.name || "", img: firstImg(m.images), ctx: uri, tracks: (c.items || []).map(fromPlatformTrack), own };
     },
     async album(uri) {
       const r = await Spicetify.GraphQL.Request(Spicetify.GraphQL.Definitions.getAlbum, { uri, locale: "", offset: 0, limit: 300 });
@@ -351,7 +352,9 @@ window.__tonebox = (() => {
           return "removed";
         }
         // Save to / remove from Your Library (tracks land in Liked Songs; albums, artists and
-        // playlists in the sidebar), with the item's uri as the argument.
+        // playlists in the sidebar), with the item's uri as the argument. This only changes
+        // library membership: a playlist and its songs are never deleted, and an own playlist
+        // taken out of the library can be saved back with libAdd.
         case "libAdd": await Spicetify.Platform.LibraryAPI.add({ uris: [arg] }); return "saved";
         case "libRemove": await Spicetify.Platform.LibraryAPI.remove({ uris: [arg] }); return "removed";
         case "newPlaylist": {
