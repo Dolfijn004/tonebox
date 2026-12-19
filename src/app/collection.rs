@@ -80,7 +80,8 @@ impl TonApp {
                 if icon_button(ui, Icon::Shuffle, 40.0, 0.7, if sh { self.c("accent") } else { sub }, text, true).on_hover_text("Shuffle").clicked() {
                     self.control("shuffle", json!(null));
                 }
-                // Save or follow this page, as Spotify's own page has it.
+                // Save or follow this page, as Spotify's own page has it. An own playlist is
+                // never removed from Your Library from here; when saved it only shows a status.
                 if !liked {
                     ui.add_space(12.0);
                     let saved = self.library.iter().any(|c| c.uri == data.ctx);
@@ -93,35 +94,43 @@ impl TonApp {
                         "Save"
                     };
                     let fill = self.c("main-elevated");
-                    let hint = if artist {
-                        if saved { "Unfollow this artist" } else { "Follow this artist" }
-                    } else if saved {
-                        "Remove from Your Library. It stays in Spotify."
-                    } else {
-                        "Save to Your Library"
-                    };
-                    if pill(ui, label, fill, text, Some(with_alpha(sub, 0.5))).on_hover_text(hint).clicked() {
-                        let kind = if uri.starts_with("spotify:playlist:") {
-                            "playlist"
-                        } else if uri.starts_with("spotify:album:") {
-                            "album"
-                        } else if uri.starts_with("spotify:artist:") {
-                            "artist"
-                        } else {
-                            ""
-                        };
-                        let card_sub = if data.owner.is_empty() { data.sub.clone() } else { format!("{} • {}", data.sub, data.owner) };
-                        let card = Card {
-                            kind: kind.into(),
-                            uri: data.ctx.clone(),
-                            name: data.name.clone(),
-                            sub: card_sub,
-                            img: data.img.clone(),
-                            pinned: false,
-                            edit: own_playlist,
-                            own: own_playlist,
-                        };
-                        self.toggle_library_saved(&data.ctx, !saved, Some(card));
+                    let outline = Some(with_alpha(sub, 0.5));
+                    match collection_save_action(own_playlist, saved) {
+                        Some(save) => {
+                            let hint = if artist {
+                                if save { "Follow this artist" } else { "Unfollow this artist" }
+                            } else if save {
+                                "Save to Your Library"
+                            } else {
+                                "Remove from Your Library. It stays in Spotify."
+                            };
+                            if pill(ui, label, fill, text, outline).on_hover_text(hint).clicked() {
+                                let kind = if uri.starts_with("spotify:playlist:") {
+                                    "playlist"
+                                } else if uri.starts_with("spotify:album:") {
+                                    "album"
+                                } else if uri.starts_with("spotify:artist:") {
+                                    "artist"
+                                } else {
+                                    ""
+                                };
+                                let card_sub = if data.owner.is_empty() { data.sub.clone() } else { format!("{} • {}", data.sub, data.owner) };
+                                let card = Card {
+                                    kind: kind.into(),
+                                    uri: data.ctx.clone(),
+                                    name: data.name.clone(),
+                                    sub: card_sub,
+                                    img: data.img.clone(),
+                                    pinned: false,
+                                    edit: own_playlist,
+                                    own: own_playlist,
+                                };
+                                self.toggle_library_saved(&data.ctx, save, Some(card));
+                            }
+                        }
+                        None => {
+                            status_pill(ui, label, fill, text, outline).on_hover_text("Your own playlist stays in Your Library");
+                        }
                     }
                 }
                 // A playlist's own menu: copy it, or rename or delete it when it is yours.
@@ -382,9 +391,43 @@ impl TonApp {
 
 }
 
+/// The click action of a collection page's Save pill: Some(true) saves, Some(false) removes.
+/// None means no action: an own playlist that is saved only shows "Saved", because removing it
+/// from Your Library takes it out of the library. Other playlists toggle both ways.
+fn collection_save_action(own_playlist: bool, saved: bool) -> Option<bool> {
+    if own_playlist && saved {
+        None
+    } else {
+        Some(!saved)
+    }
+}
+
+/// A quiet pill that shows state and takes no clicks (an own playlist's "Saved").
+fn status_pill(ui: &mut Ui, label: &str, fill: Color32, fg: Color32, outline: Option<Color32>) -> egui::Response {
+    let galley = ui.painter().layout_no_wrap(label.to_string(), bold(14.0), fg);
+    let (rect, resp) = ui.allocate_exact_size(vec2(galley.size().x + 32.0, 36.0), Sense::hover());
+    ui.painter().rect_filled(rect, 18.0, fill);
+    if let Some(o) = outline {
+        ui.painter().rect_stroke(rect, 18.0, Stroke::new(1.0, o), egui::StrokeKind::Inside);
+    }
+    ui.painter().text(rect.center(), Align2::CENTER_CENTER, label, bold(14.0), fg);
+    resp
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn an_own_playlist_has_no_remove_action() {
+        // Own playlist in Your Library: quiet Saved status, no click action at all.
+        assert_eq!(collection_save_action(true, true), None);
+        // Own playlist outside Your Library: only Save, never a remove path.
+        assert_eq!(collection_save_action(true, false), Some(true));
+        // Someone else's playlist keeps the normal Save/Saved toggle.
+        assert_eq!(collection_save_action(false, false), Some(true));
+        assert_eq!(collection_save_action(false, true), Some(false));
+    }
 
     #[test]
     fn a_narrow_collection_header_picks_a_title_size_that_clears_the_meta_line() {
