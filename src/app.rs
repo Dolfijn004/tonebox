@@ -39,6 +39,8 @@ mod library;
 mod lyrics;
 mod player_bar;
 mod spicetify_page;
+#[cfg(test)]
+mod queue_tests;
 
 /// Volume change per mouse-wheel notch over the volume bar (5%, half the Ctrl+arrow step).
 const VOLUME_WHEEL_STEP: f32 = 0.05;
@@ -51,6 +53,14 @@ const LIKED: &str = "spotify:collection:tracks";
 struct DragSongs {
     uris: Vec<String>,
     label: String,
+}
+
+/// Which queue row is being dragged, for reordering inside the queue. The drag payload itself
+/// stays `DragSongs`, so dropping a queue row on a sidebar playlist keeps working.
+#[derive(Clone, Default)]
+struct QueueDrag {
+    from: usize,
+    uri: String,
 }
 
 /// One Save/Saved click on a collection page, shown before Spotify confirmed it. The library list
@@ -451,10 +461,12 @@ pub struct TonApp {
     home_chip: u8,
     /// Text filter inside a playlist or album track list.
     collection_filter: String,
+    /// Sort key for collection track lists: empty (original order), title, artist, album, added, duration.
+    collection_sort: String,
+    /// The track list sort runs Z to A when true.
+    collection_desc: bool,
     /// A new playlist being named: (draft name, songs to add after it is made).
     new_playlist: Option<(String, Vec<String>)>,
-    /// Track selection for multi-select actions: "uri#row" keys.
-    track_selection: Vec<String>,
     queue: Vec<Track>,
     /// The queue panel shows Spotify's play history instead of what's next.
     recent_tab: bool,
@@ -697,8 +709,9 @@ impl TonApp {
             lib_search_open: false,
             home_chip: 0,
             collection_filter: String::new(),
+            collection_sort: String::new(),
+            collection_desc: false,
             new_playlist: None,
-            track_selection: vec![],
             queue: vec![],
             recent_tab: false,
             recent: vec![],
@@ -2611,6 +2624,18 @@ impl TonApp {
         ui.horizontal(|ui| {
             ui.add_space(16.0);
             ui.label(egui::RichText::new(format!("Next up · {}", self.queue.len())).font(bold(16.0)));
+            if !self.queue.is_empty() {
+                ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
+                    ui.add_space(16.0);
+                    let fill = self.c("main-elevated");
+                    let outline = Some(with_alpha(sub, 0.5));
+                    if pill(ui, "Clear queue", fill, sub, outline).on_hover_text("Clear the queue").clicked() {
+                        self.queue.clear();
+                        self.control("queueClear", json!(null));
+                        self.notify("Queue cleared");
+                    }
+                });
+            }
         });
         if self.queue.is_empty() {
             ui.horizontal(|ui| {
@@ -2618,20 +2643,46 @@ impl TonApp {
                 ui.label(egui::RichText::new("Nothing queued").color(sub));
             });
         }
-        for t in self.queue.clone() {
-            self.queue_track_row(ui, &t, w);
+        for (idx, t) in self.queue.clone().into_iter().enumerate() {
+            self.queue_track_row(ui, &t, w, idx);
+        }
+        // A drag released outside the queue leaves no stale source marker behind.
+        if !egui::DragAndDrop::has_payload_of_type::<DragSongs>(ui.ctx()) && !ui.ctx().input(|i| i.pointer.any_down()) {
+            ui.data_mut(|d| d.remove_temp::<QueueDrag>(egui::Id::new("tonebox-queue-drag")));
         }
     }
 
     /// One song in the queue: the usual small row, a remove button on the right while the row is
-    /// under the mouse, and a double click that plays it. The row keeps its drag and song menu.
-    fn queue_track_row(&mut self, ui: &mut Ui, t: &Track, w: f32) {
+    /// under the mouse, and a double click that plays it. The row keeps its playlist drag payload
+    /// and can also be dragged onto another queue row to reorder the queue.
+    fn queue_track_row(&mut self, ui: &mut Ui, t: &Track, w: f32, idx: usize) {
         const BTN: f32 = 28.0;
+        let drag_id = egui::Id::new("tonebox-queue-drag");
+        let accent = self.c("accent");
         let row = ui.horizontal(|ui| {
             ui.spacing_mut().item_spacing.x = 0.0;
             ui.add_space(16.0);
             let row_w = (w - 16.0 - BTN).max(120.0);
             let resp = self.mini_track_row(ui, t, row_w);
+            if resp.drag_started() {
+                ui.data_mut(|d| d.insert_temp(drag_id, QueueDrag { from: idx, uri: t.uri.clone() }));
+            }
+            let mut drop_move: Option<(usize, usize)> = None;
+            if egui::DragAndDrop::has_payload_of_type::<DragSongs>(ui.ctx()) {
+                let drag = ui.data_mut(|d| d.get_temp::<QueueDrag>(drag_id));
+                if let Some(drag) = drag {
+                    if drag.from != idx && self.queue.get(drag.from).is_some_and(|q| q.uri == drag.uri) {
+                        if resp.dnd_hover_payload::<DragSongs>().is_some() {
+                            ui.painter().rect_stroke(resp.rect, 4.0, Stroke::new(1.5, accent), StrokeKind::Inside);
+                        }
+                        if let Some(payload) = resp.dnd_release_payload::<DragSongs>() {
+                            if payload.uris.first().is_some_and(|u| u == &drag.uri) {
+                                drop_move = Some((drag.from, idx));
+                            }
+                        }
+                    }
+                }
+            }
             if resp.double_clicked() {
                 self.play(&self.state.ctx.clone(), Some(t));
             }
@@ -2644,7 +2695,16 @@ impl TonApp {
                     self.notify("Removed from queue");
                 }
             }
+            drop_move
         });
+        if let Some((from, to)) = row.inner {
+            ui.data_mut(|d| d.remove_temp::<QueueDrag>(drag_id));
+            if from < self.queue.len() && to < self.queue.len() && move_queue_item(&mut self.queue, from, to) {
+                let arg = queue_reorder_arg(&self.queue);
+                self.control("queueReorder", arg);
+                self.notify(format!("Moved {} in the queue", t.name));
+            }
+        }
         // The whole row opens the menu, also above the remove button on its right.
         self.song_context_menu(&row.response, t, "");
     }
@@ -2735,6 +2795,23 @@ fn update_finish(
     } else {
         UpdateFinish::Nothing
     }
+}
+
+/// Move one queue row to another position. Returns false when the move changes nothing.
+fn move_queue_item(queue: &mut Vec<Track>, from: usize, to: usize) -> bool {
+    if from == to || from >= queue.len() || to >= queue.len() {
+        return false;
+    }
+    let item = queue.remove(from);
+    queue.insert(to.min(queue.len()), item);
+    true
+}
+
+/// The full order sent to the engine after a queue drag. UIDs keep duplicate songs distinct.
+fn queue_reorder_arg(queue: &[Track]) -> serde_json::Value {
+    json!({
+        "items": queue.iter().map(|t| json!({"uri": t.uri, "uid": t.uid})).collect::<Vec<_>>()
+    })
 }
 
 fn content_pad(w: f32) -> f32 {
@@ -3447,8 +3524,9 @@ impl TonApp {
             lib_search_open: false,
             home_chip: 0,
             collection_filter: String::new(),
+            collection_sort: String::new(),
+            collection_desc: false,
             new_playlist: None,
-            track_selection: vec![],
             queue: vec![],
             recent_tab: false,
             recent: vec![],

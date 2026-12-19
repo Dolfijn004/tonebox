@@ -174,6 +174,52 @@ impl TonApp {
                         self.edit(op, arg, done, &[]);
                     }
                 }
+                // Album and artist pages get their own menu: share the page, or jump from an
+                // album to the artist of its first track.
+                if uri.starts_with("spotify:album:") || uri.starts_with("spotify:artist:") {
+                    let kind = if uri.starts_with("spotify:album:") { "album" } else { "artist" };
+                    let artist_to_open = if kind == "album" {
+                        data.tracks
+                            .iter()
+                            .find_map(|t| t.artists.first())
+                            .filter(|a| a.uri.starts_with("spotify:artist:"))
+                            .map(|a| a.uri.clone())
+                    } else {
+                        None
+                    };
+                    let mut go_artist = false;
+                    ui.menu_button(egui::RichText::new("•••").font(bold(15.0)).color(sub), |ui| {
+                        ui.set_min_width(180.0);
+                        if ui.button("Copy link").clicked() {
+                            if let Some(link) = page_link(&data.ctx, kind) {
+                                ui.ctx().copy_text(link);
+                                self.notify("Link copied to clipboard");
+                            }
+                            ui.close();
+                        }
+                        ui.menu_button("Share", |ui| {
+                            if let Some(embed) = page_embed(&data.ctx, kind) {
+                                if ui.button("Copy embed code").clicked() {
+                                    ui.ctx().copy_text(embed);
+                                    self.notify("Embed code copied");
+                                    ui.close();
+                                }
+                            }
+                        });
+                        if artist_to_open.is_some() {
+                            ui.separator();
+                            if ui.button("Go to artist").clicked() {
+                                go_artist = true;
+                                ui.close();
+                            }
+                        }
+                    });
+                    if go_artist {
+                        if let Some(artist_uri) = artist_to_open {
+                            self.go(Route::Open(artist_uri));
+                        }
+                    }
+                }
                 if let Some(d) = (!data.desc.is_empty()).then(|| data.desc.clone()) {
                     ui.add_space(12.0);
                     ui.label(egui::RichText::new(strip_html(&d)).color(sub).font(regular(13.0)));
@@ -195,11 +241,44 @@ impl TonApp {
             if !is_artist {
                 ui.horizontal(|ui| {
                     ui.add_space(pad);
+                    let current = collection_sort_key(&self.collection_sort);
+                    let mut pick: Option<&'static str> = None;
+                    ui.menu_button(
+                        egui::RichText::new(format!("Sort: {} ▾", collection_sort_label(current))).color(sub).font(regular(14.0)),
+                        |ui| {
+                            ui.set_min_width(170.0);
+                            for (key, label) in COLLECTION_SORTS {
+                                if ui.selectable_label(current == key, label).clicked() {
+                                    pick = Some(key);
+                                    ui.close();
+                                }
+                            }
+                        },
+                    )
+                    .response
+                    .on_hover_text("Sort songs");
+                    if let Some(key) = pick {
+                        if key != current {
+                            self.selected = None;
+                        }
+                        self.collection_sort = key.to_string();
+                        if key.is_empty() {
+                            self.collection_desc = false;
+                        }
+                    }
+                    if !current.is_empty() {
+                        let dir = if self.collection_desc { "Descending" } else { "Ascending" };
+                        if pill(ui, dir, self.c("main-elevated"), text, Some(with_alpha(sub, 0.5))).on_hover_text("Reverse sort order").clicked() {
+                            self.collection_desc = !self.collection_desc;
+                            self.selected = None;
+                        }
+                    }
+                    ui.add_space(8.0);
                     ui.add(
                         egui::TextEdit::singleline(&mut self.collection_filter)
                             .hint_text("Filter songs")
                             .font(regular(14.0))
-                            .desired_width(240.0),
+                            .desired_width(180.0),
                     );
                     let active = !self.collection_filter.trim().is_empty();
                     if active && pill(ui, "Clear", Color32::TRANSPARENT, text, Some(sub)).clicked() {
@@ -214,10 +293,15 @@ impl TonApp {
                 ui.add_space(8.0);
             }
             let query = self.collection_filter.trim().to_lowercase();
-            let shown: Vec<Track> = if query.is_empty() {
+            let filtered: Vec<Track> = if query.is_empty() {
                 data.tracks.clone()
             } else {
                 data.tracks.iter().filter(|t| track_matches_filter(t, &query)).cloned().collect()
+            };
+            let shown: Vec<Track> = if is_artist {
+                filtered
+            } else {
+                sort_collection_tracks(&filtered, &self.collection_sort, self.collection_desc)
             };
             if !query.is_empty() && shown.is_empty() {
                 ui.horizontal(|ui| {
@@ -274,7 +358,12 @@ impl TonApp {
                 } else {
                     ui.horizontal_wrapped(|ui| {
                         ui.add_space(pad);
-                        ui.label(egui::RichText::new(&set.basis).font(regular(13.0)).color(sub));
+                        let basis = if set.using_audio {
+                            format!("{} Measured audio for {} playlist song{}.", set.basis, set.feature_tracks, if set.feature_tracks == 1 { "" } else { "s" })
+                        } else {
+                            set.basis.clone()
+                        };
+                        ui.label(egui::RichText::new(basis).font(regular(13.0)).color(sub));
                     });
                     ui.add_space(8.0);
                     let editable = own_playlist || self.library.iter().any(|c| c.uri == data.ctx && c.edit);
@@ -516,6 +605,92 @@ impl TonApp {
         });
     }
 
+}
+
+const COLLECTION_SORTS: [(&str, &str); 6] = [
+    ("", "Original order"),
+    ("title", "Title"),
+    ("artist", "Artist"),
+    ("album", "Album"),
+    ("added", "Date added"),
+    ("duration", "Duration"),
+];
+
+fn collection_sort_key(sort: &str) -> &'static str {
+    match sort {
+        "title" => "title",
+        "artist" => "artist",
+        "album" => "album",
+        "added" => "added",
+        "duration" => "duration",
+        _ => "",
+    }
+}
+
+fn collection_sort_label(sort: &str) -> &'static str {
+    let key = collection_sort_key(sort);
+    COLLECTION_SORTS.iter().find(|(k, _)| *k == key).map(|(_, label)| *label).unwrap_or("Original order")
+}
+
+fn track_artist_names(t: &Track) -> String {
+    t.artists.iter().map(|a| a.name.as_str()).filter(|n| !n.is_empty()).collect::<Vec<_>>().join(", ").to_lowercase()
+}
+
+/// Sort a collection track list locally. Unknown or empty keys keep the original order. Ties keep
+/// their input order (stable sort); an empty Date added value stays at the end in both directions.
+fn sort_collection_tracks(tracks: &[Track], sort: &str, desc: bool) -> Vec<Track> {
+    let key = collection_sort_key(sort);
+    if key.is_empty() {
+        return tracks.to_vec();
+    }
+    let mut out = tracks.to_vec();
+    out.sort_by(|a, b| {
+        use std::cmp::Ordering;
+        match key {
+            "title" => {
+                let ord = a.name.to_lowercase().cmp(&b.name.to_lowercase());
+                if desc { ord.reverse() } else { ord }
+            }
+            "artist" => {
+                let ord = track_artist_names(a).cmp(&track_artist_names(b));
+                if desc { ord.reverse() } else { ord }
+            }
+            "album" => {
+                let ord = a.album.name.to_lowercase().cmp(&b.album.name.to_lowercase());
+                if desc { ord.reverse() } else { ord }
+            }
+            "added" => match (a.added.is_empty(), b.added.is_empty()) {
+                (true, true) => Ordering::Equal,
+                (true, false) => Ordering::Greater,
+                (false, true) => Ordering::Less,
+                _ => if desc { b.added.cmp(&a.added) } else { a.added.cmp(&b.added) },
+            },
+            "duration" => {
+                let ord = a.ms.partial_cmp(&b.ms).unwrap_or(Ordering::Equal);
+                if desc { ord.reverse() } else { ord }
+            }
+            _ => Ordering::Equal,
+        }
+    });
+    out
+}
+
+/// The public Spotify link for an album or artist page.
+fn page_link(uri: &str, kind: &str) -> Option<String> {
+    if kind != "album" && kind != "artist" {
+        return None;
+    }
+    let id = uri.strip_prefix(&format!("spotify:{kind}:"))?;
+    if id.is_empty() {
+        return None;
+    }
+    Some(format!("https://open.spotify.com/{kind}/{id}"))
+}
+
+/// The Spotify embed iframe for an album or artist page.
+fn page_embed(uri: &str, kind: &str) -> Option<String> {
+    let link = page_link(uri, kind)?;
+    Some(format!("<iframe src=\"https://open.spotify.com/embed/{kind}/{}\" width=\"100%\" height=\"352\" frameborder=\"0\" allow=\"autoplay; clipboard-write; encrypted-media; fullscreen; picture-in-picture\" loading=\"lazy\"></iframe>", link.rsplit('/').next().unwrap_or("")))
 }
 
 /// Whether a track matches the collection filter: title, artists or album, case-insensitive.
@@ -815,5 +990,52 @@ mod tests {
         }
         app.apply_recommendations(uri, Err("offline".into()));
         assert!(matches!(app.recs.get(uri).map(|e| &e.state), Some(RecState::Failed(e)) if e == "offline"));
+    }
+
+    fn sort_sample() -> Vec<Track> {
+        let named = |name: &str| crate::bridge::Named { name: name.into(), uri: String::new() };
+        vec![
+            Track { uri: "spotify:track:z".into(), name: "Zebra".into(), artists: vec![named("Beta")], album: named("B Album"), added: "2024-01-02".into(), ms: 300_000.0, ..Default::default() },
+            Track { uri: "spotify:track:a".into(), name: "alpha".into(), artists: vec![named("Alpha")], album: named("A Album"), added: String::new(), ms: 100_000.0, ..Default::default() },
+            Track { uri: "spotify:track:m".into(), name: "Mid".into(), artists: vec![named("Gamma")], album: named("C Album"), added: "2024-01-01".into(), ms: 200_000.0, ..Default::default() },
+            Track { uri: "spotify:track:b".into(), name: "beta".into(), artists: vec![named("Delta")], album: named("A Album"), added: "2024-01-03".into(), ms: 100_000.0, ..Default::default() },
+        ]
+    }
+
+    fn names(tracks: &[Track]) -> Vec<&str> {
+        tracks.iter().map(|t| t.name.as_str()).collect()
+    }
+
+    #[test]
+    fn collection_sorting_covers_every_key_direction_and_stable_ties() {
+        let tracks = sort_sample();
+        assert_eq!(names(&sort_collection_tracks(&tracks, "", false)), ["Zebra", "alpha", "Mid", "beta"]);
+        assert_eq!(names(&sort_collection_tracks(&tracks, "unknown", true)), ["Zebra", "alpha", "Mid", "beta"]);
+        assert_eq!(names(&sort_collection_tracks(&tracks, "title", false)), ["alpha", "beta", "Mid", "Zebra"]);
+        assert_eq!(names(&sort_collection_tracks(&tracks, "title", true)), ["Zebra", "Mid", "beta", "alpha"]);
+        assert_eq!(names(&sort_collection_tracks(&tracks, "artist", false)), ["alpha", "Zebra", "beta", "Mid"]);
+        assert_eq!(names(&sort_collection_tracks(&tracks, "artist", true)), ["Mid", "beta", "Zebra", "alpha"]);
+        assert_eq!(names(&sort_collection_tracks(&tracks, "album", false)), ["alpha", "beta", "Zebra", "Mid"]);
+        assert_eq!(names(&sort_collection_tracks(&tracks, "album", true)), ["Mid", "Zebra", "alpha", "beta"]);
+        assert_eq!(names(&sort_collection_tracks(&tracks, "added", false)), ["Mid", "Zebra", "beta", "alpha"]);
+        assert_eq!(names(&sort_collection_tracks(&tracks, "added", true)), ["beta", "Zebra", "Mid", "alpha"]);
+        assert_eq!(names(&sort_collection_tracks(&tracks, "duration", false)), ["alpha", "beta", "Mid", "Zebra"]);
+        assert_eq!(names(&sort_collection_tracks(&tracks, "duration", true)), ["Zebra", "Mid", "alpha", "beta"]);
+        assert_eq!(collection_sort_label("title"), "Title");
+        assert_eq!(collection_sort_key("nonsense"), "");
+    }
+
+    #[test]
+    fn album_and_artist_links_and_embeds_are_well_formed() {
+        assert_eq!(page_link("spotify:album:abc123", "album").as_deref(), Some("https://open.spotify.com/album/abc123"));
+        assert_eq!(page_link("spotify:artist:xyz", "artist").as_deref(), Some("https://open.spotify.com/artist/xyz"));
+        let embed = page_embed("spotify:album:abc123", "album").expect("album embed");
+        assert!(embed.contains("https://open.spotify.com/embed/album/abc123"), "{embed}");
+        let artist_embed = page_embed("spotify:artist:xyz", "artist").expect("artist embed");
+        assert!(artist_embed.contains("https://open.spotify.com/embed/artist/xyz"), "{artist_embed}");
+        assert!(page_link("spotify:playlist:abc", "album").is_none());
+        assert!(page_link("spotify:album:", "album").is_none());
+        assert!(page_link("spotify:artist:xyz", "playlist").is_none());
+        assert!(page_embed("spotify:playlist:abc", "album").is_none());
     }
 }

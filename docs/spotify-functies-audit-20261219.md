@@ -20,7 +20,7 @@ The 19 December wave closed or changed several old rows. They are **not** counte
 | C21 | Home chips ignore clicks | **Partial**: All / Music / Podcasts filter cards now (`src/app/home.rs:31`); Home is still built from Your Library only |
 | Right-click on playing bar | Reported missing on "Pressure" (MIESS) | **Present in source and frame test** (`src/app/player_bar.rs:579`, commit `0faf322`); old installed v0.1.29 does not contain it |
 
-Other fixes already in the tree: helper version matches Rust (`src/bridge.rs` helper test), title/meta overlap and own-playlist Saved pill from the 18 Dec round remain fixed. Old gaps still open from the 18 Dec report include queue drag reorder/clear (B6/B7), playlist drag reorder (C14), playlist details/collab (C10/C16), larger paging/caps (C25), podcast search/show pages (E3/F1), full search paging (E4), downloads/offline (G1/G2), autoplay (I5), profile (I6), other settings (I7), notifications (I8), friends/Jam (K1/K2), radio (L1), and general multi-select (L2).
+Other fixes already in the tree: helper version matches Rust (`src/bridge.rs` helper test), title/meta overlap and own-playlist Saved pill from the 18 Dec round remain fixed. In the later 19 Dec wave the playlist recommendation section shipped with pure scoring tests, a frame/click test and a mocked bridge parser test; queue drag reorder/clear (old B6/B7) shipped with frame tests; playlist/album/Liked Songs sorting and album/artist page menus shipped with unit tests. Old gaps still open from the 18 Dec report include playlist drag reorder (C14), playlist details/collab (C10/C16), larger paging/caps (C25), podcast search/show pages (E3/F1), full search paging (E4), downloads/offline (G1/G2), autoplay (I5), profile (I6), other settings (I7), notifications (I8), friends/Jam (K1/K2), radio (L1), and general multi-select (L2).
 
 ## 2. API and metadata reality check
 
@@ -71,8 +71,8 @@ Status values: **Present**, **Partial**, **Missing**. Priority: P1 daily-use or 
 | N04 | Playlist | Add recommended song to queue | Recommendation row | Partial | P1 | S | Existing `addToQueue` command | `src/bridge.js:313` | Works through Spotify engine; queue cap old C25 applies to display |
 | N05 | Playlist | Refresh / dismiss / "not interested" suggestions | Playlist recommendations menu | Missing | P2 | M | `trackSkipIDs` for refresh; no documented feedback endpoint | SpotAPI request shape; `src/bridge.js` | No official dismiss/feedback API; local dismiss/refresh only honest |
 | N06 | Playlist | Add all recommendations at once | Recommendation section menu | Missing | P3 | S | Batched `addTo` in chunks; duplicate filtering | `src/bridge.js:339`, `src/app/collection.rs:150` | Easy client-side; respect Spotify batch limits |
-| N07 | Playlist | Sort playlist tracks (title, artist, album, date added, duration, asc/desc) | Playlist header / column headers | Missing | P2 | M | Client-side sort over loaded tracks; full paging needed for >1000 | `src/app/collection.rs:359` track grid | Client-side only; old C25 cap still limits large playlists |
-| N08 | Playlist | Sort/filter Liked Songs and albums the same way | Liked Songs / album page | Partial | P2 | S | Client-side sort; filter already exists | `src/app/collection.rs:193` | Filter present, sort absent; 1000-row cap old C25 |
+| N07 | Playlist | Sort playlist tracks (title, artist, album, date added, duration, asc/desc) | Playlist header / column headers | Partial | P2 | M | Client-side sort over loaded tracks; full paging needed for >1000 | `src/app/collection.rs` sorting menu + `sort_collection_tracks` | Sort menu shipped this round; client-side only and old C25 cap still limits large playlists |
+| N08 | Playlist | Sort/filter Liked Songs and albums the same way | Liked Songs / album page | Partial | P2 | S | Client-side sort; filter already exists | `src/app/collection.rs` filter + sort menu | Filter and sort menu now present; 1000-row cap old C25 still limits exact sorting |
 | N09 | Playlist | Hide / unhide a song in a playlist | Playlist row context menu | Missing | P3 | M | Internal playlist row visibility mutation | `src/app.rs:2398` menu; no bridge op | Undocumented/internal; unverified; risky write |
 | N10 | Playlist | Show follower count, total play count, last updated | Playlist header/meta | Missing | P3 | S | Playlist metadata / GraphQL playlist fields | `src/bridge.js:109` `playlist()` | Field names vary by client version; read-only, low risk |
 | N11 | Playlist | Playlist radio from this playlist | Playlist header `•••` / context menu | Missing | P2 | M | `inspiredby-mix/v2/seed_to_playlist/{playlist}` or playlist recs as context | [librespot spclient](https://github.com/librespot-org/librespot/blob/dev/core/src/spclient.rs) | Internal; seed support for playlist not verified |
@@ -125,7 +125,7 @@ Status values: **Present**, **Partial**, **Missing**. Priority: P1 daily-use or 
 | N58 | Playback | Listen Along / follow a friend's playback | Social / player | Missing | P3 | L | Internal social Connect endpoints | none in bridge | No public API; API-limited (see old K1/K2 for social) |
 | N59 | Playback | Output device picker | Settings / player | Missing | P3 | M | OS audio endpoint; not in Spicetify PlayerAPI | none | Out of scope/OS-level; not a Spotify Web API feature |
 | N60 | Playback | Show live tempo/key/loudness stats for current song | Song info / Now Playing | Missing | P3 | M | `Spicetify.getAudioData(uri)` cached | [Spicetify getAudioData](https://spicetify.app/docs/development/api-wrapper/functions/get-audio-data) | Audio analysis coverage partial; heuristic labels required; old extension parity skips Song Stats |
-| N61 | Sorting | Click-to-sort track table columns with arrow | Playlist/album/Liked Songs headers | Missing | P2 | M | Client-side sort on loaded tracks | `src/app/collection.rs:260` `track_table` | Needs full paging old C25 for exact global sort |
+| N61 | Sorting | Click-to-sort track table columns with arrow | Playlist/album/Liked Songs headers | Partial | P2 | M | Client-side sort on loaded tracks | `src/app/collection.rs` sort menu/helper; columns still static | Sort menu shipped; clicking column headers directly and full paging (old C25) remain open |
 | N62 | Sorting | Filter by liked, explicit, duration range | Track list filter bar | Missing | P3 | M | Liked state from Liked Songs page; local metadata | `src/app/collection.rs:193` | Liked membership only fully known after Liked Songs load |
 | N63 | Sorting | Column chooser / compact density / column resize | Track table header | Missing | P3 | M | Local layout state; widths manual | `src/app/collection.rs:268` | Local UI only; design care needed |
 | N64 | Sorting | Narrow table columns threshold polish | Track table width | Partial | P2 | S | Local width thresholds | `src/app/collection.rs:268` (`640`/`900`) | Known live defect old report #3; album column hides at ~580 centre |
@@ -145,7 +145,7 @@ Status values: **Present**, **Partial**, **Missing**. Priority: P1 daily-use or 
 | N78 | Drag & drop | Drag queue row to playlist | Queue row drag | Present | P2 | S | `DragSongs` payload; sidebar playlist drop | `src/app.rs:2536`; `src/app/library.rs` drop handler | Keep intact with queue reorder old B6 |
 | N79 | Drag & drop | Drag album/playlist card to library or queue | Cards | Missing | P3 | M | Card drag payload + `libAdd`/queue | `src/app/home.rs:136`; `src/app.rs:2320` | Local UI/API exists |
 | N80 | Drag & drop | Drag local files into playlist | Playlist page | Missing | P3 | L | No public local-file import API | none | API/DRM limited; out of scope |
-| N81 | Context menus | Album/artist page "more options" menu | Album/artist page header | Missing | P2 | S | `PageData` has `ctx`, name; share/edit helpers exist | `src/app/collection.rs:100`; `src/app.rs:116` | Local wiring; playlists already have `•••` |
+| N81 | Context menus | Album/artist page "more options" menu | Album/artist page header | Present | P2 | S | `PageData` has `ctx`, name; share/edit helpers exist | `src/app/collection.rs` album/artist `•••` menu (Copy link, Share embed, Go to artist) | Present in source with unit tests; not opened live; playlist menu unchanged |
 | N82 | Context menus | Add-to-playlist submenu search for many playlists | Song menu submenu | Missing | P3 | S | Filter `editable_playlists()` locally | `src/app.rs:1198` | Local UI; scroll list only today |
 | N83 | Context menus | Checkmark on playlists already containing the song | Add-to-playlist submenu | Missing | P3 | M | Contents check per playlist (cached) or known membership | `src/bridge.js:340` check only after pick | Many API calls for large libraries; cache needed |
 | N84 | Context menus | Copy Spotify URI / copy track info | Song/card context menu | Missing | P3 | S | Local URI/name/artist strings | `src/app.rs:2398`; `src/bridge.rs:128` | Local only |
@@ -195,21 +195,21 @@ Counted from the table above by the status column. "Present" rows are non-gaps i
 
 | Status | Rows |
 | --- | --- |
-| Present | 6 |
-| Partial | 25 |
-| Missing | 92 |
+| Present | 7 |
+| Partial | 27 |
+| Missing | 89 |
 | Old IDs referenced (not new) | 4 (all inside Missing) |
 | **Total** | **123** |
 
-New gaps beyond the old 35: **113** (25 Partial + 88 Missing after removing the 4 old-ID reference rows). By priority among those 113: **P1 = 4**, **P2 = 38**, **P3 = 71**. The P1 rows are N01–N04, the playlist recommendation feature landing in this round.
+New gaps beyond the old 35: **112** (27 Partial + 85 Missing after removing the 4 old-ID reference rows). By priority among those 112: **P1 = 4**, **P2 = 37**, **P3 = 71**. The P1 rows are N01–N04, the playlist recommendation feature shipped in this round. Counts are updated after the later 19 Dec wave (N07/N61 now Partial, N81 now Present).
 
 ## 5. Top 10 new gaps (not in the old 35)
 
-1. **Playlist sorting and column sort controls** (N07, N08, N61) — P2, effort M. Playlist, album and Liked Songs pages can filter now, but cannot sort by title, artist, album, date added or duration. Client-side sort is small; it becomes fully correct only when the old C25 paging cap is lifted. Honest path: sort loaded tracks, label it as such, then paginate.
-2. **Queue and list context-menu polish** (N40, N81, N82) — P2, effort S. Add "Remove from queue" to the queue row song menu, add album/artist page `•••` menus (copy link/share/save), and add a search box to the Add-to-playlist submenu. All use existing commands; low risk and high daily-use value.
-3. **Drag-to-queue and drag-to-Liked-Songs** (N76, N77) — P2, effort M. Rows already carry `DragSongs`; add drop zones on the queue panel and Liked Songs row with hover highlight and clear failure notice. Existing drag-to-playlist stays untouched.
+1. **Playlist sorting and column sort controls** (N07, N08, N61) — P2, effort M. **Shipped in this round (partial):** playlist, album and Liked Songs pages now have a Sort menu (Original order, Title, Artist, Album, Date added, Duration + Ascending/Descending). Clicking table column headers and exact sorting of more than the loaded tracks remain open; the old C25 paging cap is the next honest step.
+2. **Queue and list context-menu polish** (N40, N81, N82) — P2, effort S. **Album/artist page menu shipped** (Copy link, Share embed, Go to artist). Still open: "Remove from queue" inside the queue row song menu and a search box in the Add-to-playlist submenu. All use existing commands.
+3. **Drag-to-queue and drag-to-Liked-Songs** (N76, N77) — P2, effort M. Rows already carry `DragSongs`; add drop zones on the queue panel and Liked Songs row with hover highlight and clear failure notice. Existing drag-to-playlist stays untouched; queue row-to-row reorder shipped this round (old B6) while keeping `DragSongs`.
 4. **Search suggestions and recent searches** (N26, N27, N32) — P2, effort S/M. Store recent searches locally in settings; debounce an internal search for suggestions after two characters. No Spotify write, no OAuth; clearly local history.
-5. **Album/artist "more by" and page menu** (N23, N81) — P2, effort S. `artist(uri)` already returns related releases; reuse it for a "More by artist" shelf on album pages and add the missing page menu. No new Spotify endpoint needed.
+5. **Album/artist "more by" and page menu** (N23, N81) — P2, effort S. **Page menu shipped**; "More by artist" shelf on album pages is still open (`artist(uri)` already returns related releases; no new endpoint needed).
 6. **Native fullscreen Now Playing without extension gate** (N49) — P2, effort S. The fullscreen module exists; the button is hidden unless Full App Display is installed. Let the native fullscreen work from the player bar for every theme without claiming Spotify's extension is present.
 7. **New releases from followed artists** (N22) — P2, effort M. No official release feed exists in the closed Web API, but ToneBox can fan out over followed artists with cached `artist()` GraphQL data, sort releases by date, and show a Home shelf. Needs rate-limit-safe cache and honest "from artists you follow" wording.
 8. **Your Episodes / episode basics** (N109, N110, N112) — P2, effort M/L. Spotify's saved episodes, played state, save action and transcript are absent. Some endpoints are internal (`transcript-read-along`), so split into safe read-only steps (save episode via `LibraryAPI`, show transcript with fallback) and mark played-state/speed as API-limited until verified.
@@ -220,8 +220,8 @@ Near misses that did **not** make the top 10: offline mode/download queue (API-l
 
 ## 6. What to do next
 
-1. Finish and verify this round's playlist recommendation section with headless frame tests: visible reason, add to queue command, add to playlist command, cache/fingerprint refresh, fallback label.
-2. Ship the small safe wins from the top 10 in the next wave: playlist/album/Liked Songs sorting, queue row "Remove from queue", add-to-playlist submenu search, album/artist page menu + "More by artist", fullscreen unlock.
+1. Playlist recommendation section: verified with pure scoring tests (ranking, reasons, metadata fallback, exclusions, caps, fingerprint), an egui frame/click test (reason visible, Add to queue sends queue, Add to playlist sends addTo), cache/request tests, and a mocked Node bridge test for primary parser + fallback + audio cache. It was **not** tested against a live Spotify account, so real playlistextender response coverage and rate limits still need a live check.
+2. Shipped in this round: playlist/album/Liked Songs sort menu, queue drag reorder + Clear queue, album/artist page menus. Still next: "Remove from queue" in the queue context menu, add-to-playlist submenu search, "More by artist" shelf, fullscreen unlock, then local recent searches/suggestions and drag-to-queue/Liked Songs.
 3. Add local recent searches + suggestions, then drag-to-queue / drag-to-Liked-Songs with frame tests.
 4. Do not build buttons for offline/downloads, private session, smart shuffle, speed/skip-silence, profile editing or ads until a real, read-only-safe endpoint is verified. Mark them as API-limited in product docs.
 5. Keep the old 18 Dec gaps visible. They are still needed for parity, especially B6/B7 queue editing, C14 playlist reorder, C25 paging, E3/E4 search completeness, F1 show pages, and G1/G2 downloads/offline filter.

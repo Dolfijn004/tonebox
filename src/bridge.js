@@ -442,6 +442,72 @@ window.__tonebox = (() => {
           await Spicetify.Platform.PlayerAPI._queue.removeFromQueue([{ uri: arg.uri, uid: arg.uid || "" }]);
           return "removed";
         }
+        // Empty the upcoming queue. Prefer Spotify's own clearQueue; fall back to removing the
+        // visible upcoming items one batch at a time.
+        case "queueClear": {
+          const PA = Spicetify.Platform.PlayerAPI;
+          if (PA && typeof PA.clearQueue === "function") {
+            await PA.clearQueue();
+            return "cleared";
+          }
+          const Q = PA && PA._queue;
+          if (!Q || typeof Q.removeFromQueue !== "function") throw new Error("Clearing the queue is not available in this Spotify version");
+          const next = (Spicetify.Queue?.nextTracks || [])
+            .filter((t) => !t.removed && t.contextTrack && t.contextTrack.uri && !t.contextTrack.uri.startsWith("spotify:delimiter"))
+            .map((t) => ({ uri: t.contextTrack.uri, uid: t.contextTrack.uid || "" }));
+          if (next.length) await Q.removeFromQueue(next);
+          return "cleared";
+        }
+        // Move one row in the queue. The UI sends the complete requested order; find the single
+        // moved row and move its raw context track with Spotify's own queue methods.
+        case "queueReorder": {
+          const PA = Spicetify.Platform.PlayerAPI;
+          const Q = PA && PA._queue;
+          if (!Q || typeof Q.removeFromQueue !== "function" || typeof Q.insertIntoQueue !== "function") {
+            throw new Error("Reordering the queue is not available in this Spotify version");
+          }
+          const items = Array.isArray(arg?.items) ? arg.items : [];
+          const key = (uri, uid) => (uid || "") + "|" + (uri || "");
+          const rawAll = (Spicetify.Queue?.nextTracks || []).filter((t) => !t.removed && t.contextTrack && t.contextTrack.uri && !t.contextTrack.uri.startsWith("spotify:delimiter"));
+          const visible = rawAll.filter((t) => t.contextTrack.metadata?.hidden !== "true" && t.provider !== "autoplay");
+          const current = visible.slice(0, items.length);
+          const curKeys = current.map((t) => key(t.contextTrack.uri, t.contextTrack.uid));
+          const wantKeys = items.map((x) => key(x.uri, x.uid));
+          const movedOrder = (a, b) => {
+            const arr = curKeys.slice();
+            const [it] = arr.splice(a, 1);
+            arr.splice(b, 0, it);
+            return arr;
+          };
+          const sameOrder = (arr) => arr.length === wantKeys.length && arr.every((k, i) => k === wantKeys[i]);
+          let from = -1;
+          let to = -1;
+          let p = 0;
+          while (p < curKeys.length && p < wantKeys.length && curKeys[p] === wantKeys[p]) p++;
+          if (p < curKeys.length && p < wantKeys.length) {
+            const aTo = wantKeys.indexOf(curKeys[p]);
+            if (aTo >= 0 && sameOrder(movedOrder(p, aTo))) { from = p; to = aTo; }
+            else {
+              const bFrom = curKeys.indexOf(wantKeys[p]);
+              if (bFrom >= 0 && sameOrder(movedOrder(bFrom, p))) { from = bFrom; to = p; }
+            }
+          }
+          if (from < 0 || to < 0 || from === to) return "unchanged";
+          const sourceRaw = current[from] || visible[from];
+          const moved = sourceRaw.contextTrack;
+          await Q.removeFromQueue([{ uri: moved.uri, uid: moved.uid || "" }]);
+          const after = rawAll.filter((t) => t !== sourceRaw);
+          let anchor = null;
+          if (to <= 0) anchor = after[0] || null;
+          else {
+            const prev = items[to - 1];
+            const prevIdx = after.findIndex((t) => key(t.contextTrack.uri, t.contextTrack.uid) === key(prev.uri, prev.uid));
+            anchor = prevIdx >= 0 ? (after[prevIdx + 1] || null) : (after[0] || null);
+          }
+          if (anchor) await Q.insertIntoQueue([moved], { before: anchor }, {});
+          else await Spicetify.addToQueue([{ uri: moved.uri }]);
+          return "reordered";
+        }
         case "renamePlaylist": {
           const name = String(arg.name || "").trim();
           if (!name) throw new Error("A playlist needs a name");
