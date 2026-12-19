@@ -11,7 +11,7 @@ use serde_json::{Value, json};
 use tungstenite::{Message, WebSocket};
 
 const HELPER: &str = include_str!("bridge.js");
-pub const HELPER_VERSION: u32 = 16;
+pub const HELPER_VERSION: u32 = 17;
 pub const DEFAULT_PORT: u16 = 9222;
 /// The player is read when something is due, not on a fast timer: right after a command, just
 /// after the playing track (or ad) should end, and otherwise every STATE_IDLE_MS (to catch changes
@@ -195,6 +195,8 @@ pub enum Cmd {
     Library,
     Open(String),
     Search(String),
+    /// Read suggested songs for a playlist from Spotify's playlist service.
+    Recommendations { uri: String, samples: Vec<String>, artists: Vec<String> },
     Play { ctx: String, uri: String, uid: String, idx: i64 },
     Control(&'static str, Value),
     WindowState(&'static str),
@@ -290,6 +292,9 @@ pub enum Evt {
     LibraryEditFailed(bool, String),
     Page(String, Result<Collection, String>),
     Search(String, Result<SearchResult, String>),
+    /// Suggested songs for a playlist: the raw candidates from the engine, to be ranked by
+    /// `recommend::build_recommendations`.
+    Recommendations(String, Result<crate::recommend::RecPayload, String>),
     Queue(Vec<Track>),
     Recent(Vec<Track>),
     /// What the person's script asked of Tonebox since the last look (menu items, buttons,
@@ -542,6 +547,13 @@ impl Worker {
             Cmd::Search(q) => {
                 let r = self.call(&format!("search({})", js_str(&q))).and_then(|v| serde_json::from_value::<SearchResult>(v).map_err(|e| e.to_string()));
                 self.emit(Evt::Search(q, r));
+            }
+            Cmd::Recommendations { uri, samples, artists } => {
+                let samples_js = serde_json::to_string(&samples).unwrap_or_else(|_| "[]".into());
+                let artists_js = serde_json::to_string(&artists).unwrap_or_else(|_| "[]".into());
+                let call = format!("recommendations({},{},{})", js_str(&uri), samples_js, artists_js);
+                let r = self.call(&call).and_then(|v| serde_json::from_value::<crate::recommend::RecPayload>(v).map_err(|e| e.to_string()));
+                self.emit(Evt::Recommendations(uri, r));
             }
             Cmd::Play { ctx, uri, uid, idx } => {
                 if let Err(e) = self.call(&format!("play({},{},{},{})", js_str(&ctx), js_str(&uri), js_str(&uid), idx)) {

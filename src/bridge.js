@@ -2,7 +2,7 @@
 // It only reads Spotify's own state and calls Spotify's own player functions,
 // so Spotify's engine keeps doing the streaming, the ads and the rules.
 window.__tonebox = (() => {
-  const V = 16;
+  const V = 17;
   const img = (u) => {
     if (!u) return "";
     if (u.startsWith("spotify:image:")) return "https://i.scdn.co/image/" + u.slice(14);
@@ -37,6 +37,78 @@ window.__tonebox = (() => {
     explicit: !!t.isExplicit,
   });
 
+  // Audio analysis is slow and rate limited: cache it per track URI in this page session.
+  const audioCache = new Map();
+  const clamp01 = (x) => Math.max(0, Math.min(1, x));
+  const parseAudioFit = (d) => {
+    if (!d) return null;
+    const t = d.track || d;
+    const tempo = Number(t.tempo ?? d.tempo);
+    if (!Number.isFinite(tempo) || tempo < 40 || tempo > 240) return null;
+    const loud = Number(t.loudness ?? d.loudness);
+    // Audio analysis has no energy/valence: loudness and major/minor key are honest proxies.
+    const energy = Number.isFinite(loud) ? clamp01((loud + 60) / 60) : 0.5;
+    const mode = Number(t.mode ?? d.mode);
+    const mood = mode === 1 ? 0.7 : mode === 0 ? 0.3 : 0.5;
+    return { tempo, energy, mood };
+  };
+  const audioFor = async (uri) => {
+    if (!uri || !uri.startsWith("spotify:track:")) return null;
+    if (audioCache.has(uri)) return audioCache.get(uri);
+    let fit = null;
+    try {
+      if (typeof Spicetify.getAudioData === "function") {
+        const p = Spicetify.getAudioData(uri);
+        const d = await Promise.race([p, new Promise((_, rej) => setTimeout(() => rej(new Error("audio timeout")), 3000))]);
+        fit = parseAudioFit(d);
+      }
+    } catch (e) {
+      fit = null;
+    }
+    if (audioCache.size > 400) audioCache.clear();
+    audioCache.set(uri, fit);
+    return fit;
+  };
+  const recListOf = (r) => {
+    if (!r) return [];
+    if (Array.isArray(r)) return r;
+    for (const k of ["recommendedTracks", "tracks", "recommendations", "items", "results", "recommendedItems"]) {
+      if (Array.isArray(r[k])) return r[k];
+    }
+    for (const k of ["data", "result", "playlist", "response"]) {
+      if (r[k]) {
+        const x = recListOf(r[k]);
+        if (x.length) return x;
+      }
+    }
+    return [];
+  };
+  const recTrackFrom = (raw) => {
+    if (!raw || typeof raw !== "object") return null;
+    let t = raw.track || raw.trackMetadata || raw.metadata || raw.item || raw;
+    if (t && !t.uri && t.id && typeof t.id === "string" && t.id.length > 10) t = { ...t, uri: "spotify:track:" + t.id };
+    const uri = String(t.uri || raw.uri || raw.trackUri || raw.track_uri || "").trim();
+    if (!uri.startsWith("spotify:track:")) return null;
+    const rawArtists = t.artists?.items || t.artists || raw.artists || [];
+    const artists = (Array.isArray(rawArtists) ? rawArtists : []).map((a) =>
+      typeof a === "string" ? { name: a, uri: "" } : { name: a.name || a.profile?.name || "", uri: a.uri || "" }
+    ).filter((a) => a.name);
+    const albumRaw = t.albumOfTrack || t.album || raw.album || {};
+    const album = typeof albumRaw === "string" ? { name: albumRaw, uri: "" } : { name: albumRaw.name || raw.albumName || "", uri: albumRaw.uri || "" };
+    const dur = t.duration?.milliseconds ?? t.duration?.totalMilliseconds ?? t.duration_ms ?? (typeof t.duration === "number" ? t.duration : 0) ?? raw.duration_ms ?? 0;
+    const imgs = Array.isArray(t.album?.images) ? t.album.images : Array.isArray(t.albumOfTrack?.coverArt?.sources) ? t.albumOfTrack.coverArt.sources : Array.isArray(raw.images) ? raw.images : [];
+    const name = String(t.name || t.title || raw.name || raw.title || "").trim();
+    if (!name) return null;
+    return {
+      uri, name, artists, album,
+      ms: Number(dur) || 0,
+      img: firstImg(imgs) || (typeof t.img === "string" ? t.img : ""),
+      added: "", idx: 0,
+      playable: t.isPlayable !== false && t.playability?.playable !== false,
+      explicit: !!(t.isExplicit || t.explicit || t.contentRating?.label === "EXPLICIT"),
+      source: "spotify", audio: null,
+    };
+  };
   const api = {
     v: V,
     async info() {
@@ -190,6 +262,52 @@ window.__tonebox = (() => {
         }
       }
       return { tracks, cards };
+    },
+    // Suggested songs for a playlist: Spotify's own playlist extender first, then top tracks of
+    // artists already in the playlist when that service gives nothing usable. A small sample of
+    // audio analysis adds real tempo and honest loudness/key proxies.
+    async recommendations(uri, sampleUris, artistUris) {
+      let candidates = [];
+      let payloadSource = "spotify";
+      try {
+        const r = await Spicetify.CosmosAsync.post("https://spclient.wg.spotify.com/playlistextender/extendp/", {
+          playlistURI: uri, trackSkipIDs: [], numResults: 20,
+        });
+        candidates = recListOf(r).map(recTrackFrom).filter(Boolean);
+      } catch (e) {
+        candidates = [];
+      }
+      if (!candidates.length && Array.isArray(artistUris) && artistUris.length) {
+        payloadSource = "artist";
+        for (const au of artistUris.slice(0, 3)) {
+          try {
+            const page = await api.artist(au);
+            for (const t of page.tracks || []) {
+              if (t && t.uri && t.name) candidates.push({ ...t, source: "artist", audio: null });
+            }
+          } catch (e) {}
+        }
+      }
+      const seen = new Set();
+      candidates = candidates.filter((c) => {
+        if (!c || !c.uri || seen.has(c.uri)) return false;
+        seen.add(c.uri);
+        return true;
+      }).slice(0, 12);
+      const samples = (Array.isArray(sampleUris) ? sampleUris : []).filter((u) => u && u.startsWith("spotify:track:")).slice(0, 4);
+      const seedAudio = [];
+      for (let i = 0; i < samples.length; i += 3) {
+        const batch = samples.slice(i, i + 3);
+        const fits = await Promise.all(batch.map((u) => audioFor(u)));
+        batch.forEach((u, j) => { if (fits[j]) seedAudio.push({ uri: u, ...fits[j] }); });
+      }
+      const top = candidates.slice(0, 8);
+      for (let i = 0; i < top.length; i += 3) {
+        const batch = top.slice(i, i + 3);
+        const fits = await Promise.all(batch.map((c) => audioFor(c.uri)));
+        batch.forEach((c, j) => { if (fits[j]) c.audio = fits[j]; });
+      }
+      return { source: payloadSource, candidates, seed_audio: seedAudio, seed_total: samples.length };
     },
     // The lyrics Spotify itself shows for the song that plays, from its own lyrics service.
     async lyrics() {

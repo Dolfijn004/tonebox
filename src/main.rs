@@ -16,6 +16,7 @@ mod logger;
 mod lyrics;
 mod lyrics_view;
 mod mini;
+mod recommend;
 mod report;
 mod stats;
 mod timers;

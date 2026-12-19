@@ -227,12 +227,94 @@ impl TonApp {
             } else {
                 self.track_table(ui, pad, &shown, &data.ctx, show_album, show_added, !is_artist);
             }
+            if uri.starts_with("spotify:playlist:") {
+                let rec_state = self.recs.get(uri).map(|e| e.state.clone());
+                self.recommendation_section(ui, pad, &data, own_playlist, rec_state);
+            }
             if !data.related.is_empty() {
                 ui.add_space(24.0);
                 self.shelf(ui, pad, "", "Discography", &data.related.clone());
             }
             ui.add_space(32.0);
         });
+    }
+
+    /// Suggested songs under a playlist. The reasons come from Spotify's playlist candidates,
+    /// artist overlap, song length and optional audio analysis; the basis line says honestly
+    /// when audio data was missing and tempo/mood were estimated.
+    fn recommendation_section(&mut self, ui: &mut Ui, pad: f32, data: &Collection, own_playlist: bool, rec_state: Option<RecState>) {
+        let text = self.c("text");
+        let sub = self.c("subtext");
+        ui.add_space(28.0);
+        ui.horizontal(|ui| {
+            ui.add_space(pad);
+            ui.label(egui::RichText::new("Recommended for this playlist").font(bold(24.0)).color(text));
+        });
+        ui.add_space(6.0);
+        match rec_state {
+            Some(RecState::Loading) | None => {
+                ui.horizontal(|ui| {
+                    ui.add_space(pad);
+                    ui.spinner();
+                    ui.label(egui::RichText::new("Finding songs that fit this playlist…").font(regular(14.0)).color(sub));
+                });
+            }
+            Some(RecState::Failed(e)) => {
+                ui.horizontal(|ui| {
+                    ui.add_space(pad);
+                    ui.label(egui::RichText::new(format!("Could not load suggestions: {e}")).font(regular(14.0)).color(sub));
+                });
+            }
+            Some(RecState::Ready(set)) => {
+                if set.items.is_empty() {
+                    ui.horizontal(|ui| {
+                        ui.add_space(pad);
+                        ui.label(egui::RichText::new("No suggestions for this playlist right now.").font(regular(14.0)).color(sub));
+                    });
+                } else {
+                    ui.horizontal_wrapped(|ui| {
+                        ui.add_space(pad);
+                        ui.label(egui::RichText::new(&set.basis).font(regular(13.0)).color(sub));
+                    });
+                    ui.add_space(8.0);
+                    let editable = own_playlist || self.library.iter().any(|c| c.uri == data.ctx && c.edit);
+                    let fill = self.c("main-elevated");
+                    let outline = Some(with_alpha(sub, 0.5));
+                    for s in &set.items {
+                        ui.horizontal(|ui| {
+                            ui.add_space(pad);
+                            let (img_rect, _) = ui.allocate_exact_size(Vec2::splat(48.0), Sense::hover());
+                            self.cov(ui.painter(), img_rect, &s.track.img, 4.0, false);
+                            ui.add_space(8.0);
+                            let buttons_w = if editable { 300.0 } else { 150.0 };
+                            let text_w = (ui.available_width() - buttons_w).max(110.0);
+                            ui.allocate_ui_with_layout(vec2(text_w, 52.0), egui::Layout::top_down(egui::Align::Min), |ui| {
+                                ui.spacing_mut().item_spacing.y = 1.0;
+                                ui.add(egui::Label::new(egui::RichText::new(&s.track.name).font(regular(15.0)).color(text)).truncate());
+                                let ar = s.track.artists.iter().map(|a| a.name.as_str()).filter(|n| !n.is_empty()).collect::<Vec<_>>().join(", ");
+                                ui.add(egui::Label::new(egui::RichText::new(ar).font(regular(13.0)).color(sub)).truncate());
+                                ui.add(egui::Label::new(egui::RichText::new(s.reasons.join(" · ")).font(regular(12.0)).color(mix(self.c("accent"), sub, 0.45))).truncate())
+                                    .on_hover_text(format!("{} confidence · match source: {}", s.confidence, s.source));
+                            });
+                            ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
+                                if pill(ui, "Add to queue", fill, text, outline).on_hover_text("Add to queue").clicked() {
+                                    self.control("queue", json!(s.track.uri));
+                                    self.notify(format!("Added {} to the queue", s.track.name));
+                                }
+                                if editable {
+                                    if pill(ui, "Add to playlist", fill, text, outline).on_hover_text(format!("Add to {}", data.name)).clicked() {
+                                        self.add_songs(&data.ctx, &data.name, vec![s.track.uri.clone()], true);
+                                    }
+                                } else {
+                                    self.add_to_playlist_menu(ui, &s.track.uri, &s.track.name);
+                                }
+                            });
+                        });
+                        ui.add_space(6.0);
+                    }
+                }
+            }
+        }
     }
 
     /// Title size for a collection header: 72, 48 or 32 px, whichever keeps the name on one line
@@ -526,5 +608,212 @@ mod tests {
         assert!(TonApp::header_title_size(|size| size * 8.0 <= 600.0) == 72.0);
         // Even when nothing fits, the fallback is 32 px, whose two lines end above the meta line.
         assert_eq!(TonApp::header_title_size(|_| false), 32.0);
+    }
+
+    fn collect_text_pos(shape: &egui::Shape, out: &mut Vec<(String, egui::Pos2)>) {
+        match shape {
+            egui::Shape::Text(t) => {
+                let size = t.galley.size();
+                out.push((t.galley.text().to_string(), t.pos + egui::vec2(size.x * 0.5, size.y * 0.5)));
+            }
+            egui::Shape::Vec(v) => {
+                for s in v {
+                    collect_text_pos(s, out);
+                }
+            }
+            _ => {}
+        }
+    }
+
+    fn playlist_with_recommendations(ctx: &egui::Context) -> (TonApp, std::sync::mpsc::Receiver<crate::bridge::Cmd>) {
+        use crate::bridge::{Named, Bridge, Card};
+        use crate::recommend::{AudioFit, RecCandidate, RecPayload, SeedAudio};
+        let mut app = TonApp::test_app(ctx);
+        let (cmd_tx, cmd_rx) = std::sync::mpsc::channel();
+        let (_evt_tx, evt_rx) = std::sync::mpsc::channel();
+        app.bridge = Bridge { tx: cmd_tx, rx: evt_rx };
+        let uri = "spotify:playlist:p";
+        app.library = vec![Card { kind: "playlist".into(), uri: uri.into(), name: "Night Drive".into(), edit: true, own: true, ..Default::default() }];
+        let mut page = Collection::default();
+        page.ctx = uri.into();
+        page.name = "Night Drive".into();
+        page.own = true;
+        page.tracks = vec![Track {
+            uri: "spotify:track:pressure".into(),
+            name: "Pressure".into(),
+            artists: vec![Named { name: "MIESS".into(), uri: "spotify:artist:miess".into() }],
+            album: Named { name: "Night Drive".into(), uri: "spotify:album:n".into() },
+            ms: 200_000.0,
+            ..Default::default()
+        }];
+        app.pages.insert(uri.into(), PageData::Ready(page.clone()));
+        let payload = RecPayload {
+            source: "spotify".into(),
+            candidates: vec![RecCandidate {
+                track: Track {
+                    uri: "spotify:track:next".into(),
+                    name: "Night Signal".into(),
+                    artists: vec![Named { name: "MIESS".into(), uri: "spotify:artist:miess".into() }],
+                    album: Named { name: "After Hours".into(), uri: "spotify:album:a".into() },
+                    ms: 205_000.0,
+                    ..Default::default()
+                },
+                source: "spotify".into(),
+                audio: Some(AudioFit { tempo: 124.0, energy: 0.8, mood: 0.7 }),
+            }],
+            seed_audio: vec![
+                SeedAudio { uri: "spotify:track:s1".into(), fit: AudioFit { tempo: 122.0, energy: 0.78, mood: 0.7 } },
+                SeedAudio { uri: "spotify:track:s2".into(), fit: AudioFit { tempo: 125.0, energy: 0.8, mood: 0.7 } },
+                SeedAudio { uri: "spotify:track:s3".into(), fit: AudioFit { tempo: 123.0, energy: 0.8, mood: 0.7 } },
+            ],
+            seed_total: 4,
+        };
+        let set = crate::recommend::build_recommendations(&page.tracks, &payload);
+        assert!(set.using_audio && set.items.len() == 1, "expected one audio-backed suggestion");
+        app.recs.insert(uri.into(), RecCacheEntry {
+            fingerprint: crate::recommend::playlist_fingerprint(&page.tracks),
+            state: RecState::Ready(set),
+        });
+        (app, cmd_rx)
+    }
+
+    #[test]
+    fn a_playlist_shows_suggestions_with_reasons_and_both_add_buttons_work() {
+        use crate::bridge::Cmd;
+        use egui::{Event, PointerButton, Pos2, RawInput};
+        let ctx = egui::Context::default();
+        let (mut app, cmd_rx) = playlist_with_recommendations(&ctx);
+        let uri = "spotify:playlist:p";
+        let mut time = 0.0;
+        let mut frame = |events: Vec<Event>, app: &mut TonApp| {
+            time += 0.1;
+            let mut raw = RawInput::default();
+            raw.screen_rect = Some(Rect::from_min_size(Pos2::ZERO, vec2(1200.0, 1600.0)));
+            raw.time = Some(time);
+            raw.events = events;
+            ctx.run_ui(raw, |ui| app.collection_page(ui, uri))
+        };
+        let first = frame(vec![], &mut app);
+        let out = frame(vec![], &mut app);
+        let _ = first;
+        let mut labels: Vec<String> = Vec::new();
+        let mut items = Vec::new();
+        for clipped in &out.shapes {
+            collect_text_pos(&clipped.shape, &mut items);
+        }
+        labels.extend(items.iter().map(|(t, _)| t.clone()));
+        assert!(labels.iter().any(|l| l == "Recommended for this playlist"), "section title missing: {labels:?}");
+        assert!(labels.iter().any(|l| l.contains("audio analysis") && l.contains("tempo")), "audio basis missing: {labels:?}");
+        assert!(labels.iter().any(|l| l == "Night Signal"), "suggestion title missing: {labels:?}");
+        assert!(labels.iter().any(|l| l.contains("More from MIESS") && l.contains("Tempo close")), "visible reasons missing: {labels:?}");
+
+        let mut click = |label: &str, app: &mut TonApp| -> bool {
+            frame(vec![], app);
+            let out = frame(vec![], app);
+            let mut items = Vec::new();
+            for clipped in &out.shapes {
+                collect_text_pos(&clipped.shape, &mut items);
+            }
+            let Some(p) = items.iter().find(|(t, _)| t == label).map(|(_, p)| *p) else { return false; };
+            for _ in 0..8 {
+                frame(vec![Event::PointerMoved(p)], app);
+            }
+            frame(vec![Event::PointerButton { pos: p, button: PointerButton::Primary, pressed: true, modifiers: Default::default() }], app);
+            frame(vec![Event::PointerButton { pos: p, button: PointerButton::Primary, pressed: false, modifiers: Default::default() }], app);
+            frame(vec![Event::PointerMoved(p)], app);
+            true
+        };
+        assert!(click("Add to queue", &mut app), "Add to queue button was not drawn");
+        let sent: Vec<_> = cmd_rx.try_iter().collect();
+        assert!(sent.iter().any(|c| matches!(c, Cmd::Control("queue", v) if *v == json!("spotify:track:next"))), "queue command not sent: {sent:?}");
+
+        assert!(click("Add to playlist", &mut app), "Add to playlist button was not drawn");
+        let sent: Vec<_> = cmd_rx.try_iter().collect();
+        assert!(
+            sent.iter().any(|c| matches!(c, Cmd::Edit { op, arg, .. } if *op == "addTo" && arg["playlist"] == "spotify:playlist:p" && arg["uris"] == json!(["spotify:track:next"]))),
+            "addTo playlist command not sent: {sent:?}"
+        );
+    }
+
+    #[test]
+    fn recommendations_request_samples_and_top_artists_once_per_track_list() {
+        use crate::bridge::{Bridge, Cmd, Named};
+        let ctx = egui::Context::default();
+        let mut app = TonApp::test_app(&ctx);
+        let (cmd_tx, cmd_rx) = std::sync::mpsc::channel();
+        let (_evt_tx, evt_rx) = std::sync::mpsc::channel();
+        app.bridge = Bridge { tx: cmd_tx, rx: evt_rx };
+        let uri = "spotify:playlist:p";
+        let mut page = Collection::default();
+        page.ctx = uri.into();
+        page.tracks = (0..10).map(|i| {
+            let (artist, au) = match i % 5 {
+                0 => ("Artist A", "spotify:artist:a"),
+                1 => ("Artist B", "spotify:artist:b"),
+                2 => ("Artist A", "spotify:artist:a"),
+                3 => ("Artist C", "spotify:artist:c"),
+                _ => ("Artist A", "spotify:artist:a"),
+            };
+            Track { uri: format!("spotify:track:{i}"), name: format!("Song {i}"), artists: vec![Named { name: artist.into(), uri: au.into() }], ms: 200_000.0, ..Default::default() }
+        }).collect();
+        app.pages.insert(uri.into(), PageData::Ready(page));
+        app.request_recommendations(uri);
+        let sent: Vec<_> = cmd_rx.try_iter().collect();
+        let Some(Cmd::Recommendations { uri: got, samples, artists }) = sent.first() else { panic!("no request sent: {sent:?}"); };
+        assert_eq!(got, uri);
+        assert_eq!(samples, &vec!["spotify:track:0".to_string(), "spotify:track:3".to_string(), "spotify:track:6".to_string(), "spotify:track:9".to_string()]);
+        assert_eq!(artists.len(), 3, "top three artists: {artists:?}");
+        assert_eq!(artists[0], "spotify:artist:a");
+        assert!(matches!(app.recs.get(uri).map(|e| &e.state), Some(RecState::Loading)));
+
+        // Same track list: the cached request is not sent again.
+        app.request_recommendations(uri);
+        assert!(cmd_rx.try_iter().next().is_none(), "unchanged playlist requested again");
+
+        // Add one song: fingerprint changes and a fresh request goes out.
+        if let Some(PageData::Ready(c)) = app.pages.get_mut(uri) {
+            c.tracks.push(Track { uri: "spotify:track:new".into(), name: "New".into(), ..Default::default() });
+        }
+        app.request_recommendations(uri);
+        assert!(cmd_rx.try_iter().any(|c| matches!(c, Cmd::Recommendations { uri: u, .. } if u == uri)), "changed playlist did not request new suggestions");
+    }
+
+    #[test]
+    fn recommendation_event_replaces_loading_with_ranked_suggestions() {
+        use crate::bridge::{Named, Bridge};
+        use crate::recommend::{RecCandidate, RecPayload};
+        let ctx = egui::Context::default();
+        let mut app = TonApp::test_app(&ctx);
+        let (cmd_tx, _cmd_rx) = std::sync::mpsc::channel();
+        let (_evt_tx, evt_rx) = std::sync::mpsc::channel();
+        app.bridge = Bridge { tx: cmd_tx, rx: evt_rx };
+        let uri = "spotify:playlist:p";
+        let mut page = Collection::default();
+        page.ctx = uri.into();
+        page.tracks = vec![Track { uri: "spotify:track:pressure".into(), name: "Pressure".into(), artists: vec![Named { name: "MIESS".into(), uri: "spotify:artist:miess".into() }], ms: 200_000.0, ..Default::default() }];
+        let fp = crate::recommend::playlist_fingerprint(&page.tracks);
+        app.pages.insert(uri.into(), PageData::Ready(page));
+        app.recs.insert(uri.into(), RecCacheEntry { fingerprint: fp, state: RecState::Loading });
+        let payload = RecPayload {
+            source: "spotify".into(),
+            candidates: vec![RecCandidate {
+                track: Track { uri: "spotify:track:next".into(), name: "Night Signal".into(), artists: vec![Named { name: "MIESS".into(), uri: "spotify:artist:miess".into() }], ms: 205_000.0, ..Default::default() },
+                source: "spotify".into(),
+                audio: None,
+            }],
+            seed_audio: vec![],
+            seed_total: 4,
+        };
+        app.apply_recommendations(uri, Ok(payload));
+        match app.recs.get(uri).map(|e| &e.state) {
+            Some(RecState::Ready(set)) => {
+                assert_eq!(set.items.len(), 1);
+                assert!(set.basis.contains("Spotify's playlist suggestions"));
+                assert!(set.items[0].reasons.iter().any(|r| r.contains("More from MIESS")));
+            }
+            _ => panic!("recommendations were not applied"),
+        }
+        app.apply_recommendations(uri, Err("offline".into()));
+        assert!(matches!(app.recs.get(uri).map(|e| &e.state), Some(RecState::Failed(e)) if e == "offline"));
     }
 }

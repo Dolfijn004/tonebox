@@ -374,6 +374,19 @@ enum PageData {
     Failed(String),
 }
 
+#[derive(Clone)]
+enum RecState {
+    Loading,
+    Ready(crate::recommend::RecommendationSet),
+    Failed(String),
+}
+
+#[derive(Clone)]
+struct RecCacheEntry {
+    fingerprint: String,
+    state: RecState,
+}
+
 pub struct Screenshot {
     pub path: PathBuf,
     pub requested: bool,
@@ -470,6 +483,8 @@ pub struct TonApp {
     /// The song playing when the history was last read (it's read again after a song change).
     recent_for: Option<String>,
     pages: HashMap<String, PageData>,
+    /// Playlist suggestions, kept per playlist until its track list changes.
+    recs: HashMap<String, RecCacheEntry>,
     route: Route,
     back: Vec<Route>,
     fwd: Vec<Route>,
@@ -707,6 +722,7 @@ impl TonApp {
             ui_font_path: None,
             recent_for: None,
             pages: HashMap::new(),
+            recs: HashMap::new(),
             route: Route::Home,
             back: vec![],
             fwd: vec![],
@@ -1132,6 +1148,70 @@ impl TonApp {
         self.bridge.send(Cmd::Control(name, arg));
     }
 
+    fn seed_tracks(&self, uri: &str) -> Vec<Track> {
+        match self.pages.get(uri) {
+            Some(PageData::Ready(c)) => c.tracks.clone(),
+            _ => Vec::new(),
+        }
+    }
+
+    /// Ask the engine for suggested songs when this playlist's track list changed since the last
+    /// request. The rest of the suggestions stay cached until the fingerprint changes.
+    fn request_recommendations(&mut self, uri: &str) {
+        if !uri.starts_with("spotify:playlist:") {
+            return;
+        }
+        let tracks = self.seed_tracks(uri);
+        if tracks.is_empty() {
+            return;
+        }
+        let fingerprint = crate::recommend::playlist_fingerprint(&tracks);
+        if self.recs.get(uri).is_some_and(|e| e.fingerprint == fingerprint) {
+            return;
+        }
+        if self.recs.len() >= 24 {
+            self.recs.clear();
+        }
+        self.recs.insert(uri.to_string(), RecCacheEntry { fingerprint, state: RecState::Loading });
+        // Keep the engine work small: four evenly spread songs for audio analysis and the top
+        // three artists in the playlist for the fallback candidate source.
+        let n = tracks.len();
+        let mut samples: Vec<String> = Vec::new();
+        for i in 0..4 {
+            let idx = if n <= 4 { i } else { i * (n - 1) / 3 };
+            if let Some(t) = tracks.get(idx) {
+                if t.uri.starts_with("spotify:track:") && !samples.contains(&t.uri) {
+                    samples.push(t.uri.clone());
+                }
+            }
+        }
+        let mut counts: HashMap<&str, (usize, &str)> = HashMap::new();
+        for t in &tracks {
+            if let Some(a) = t.artists.first() {
+                if a.uri.starts_with("spotify:artist:") {
+                    counts.entry(a.uri.as_str()).or_insert((0, a.name.as_str())).0 += 1;
+                }
+            }
+        }
+        let mut artists: Vec<(usize, &str, &str)> = counts.into_iter().map(|(uri, (n, name))| (n, uri, name)).collect();
+        artists.sort_by(|a, b| b.0.cmp(&a.0).then_with(|| a.2.cmp(b.2)));
+        let artists: Vec<String> = artists.into_iter().take(3).map(|(_, uri, _)| uri.to_string()).collect();
+        self.bridge.send(Cmd::Recommendations { uri: uri.to_string(), samples, artists });
+    }
+
+    fn apply_recommendations(&mut self, uri: &str, r: Result<crate::recommend::RecPayload, String>) {
+        if let Err(e) = &r {
+            crate::logger::warn(&format!("recommendations failed ({uri}): {e}"));
+        }
+        let seed = self.seed_tracks(uri);
+        if let Some(entry) = self.recs.get_mut(uri) {
+            entry.state = match r {
+                Ok(p) => RecState::Ready(crate::recommend::build_recommendations(&seed, &p)),
+                Err(e) => RecState::Failed(e),
+            };
+        }
+    }
+
     /// Change the library or a playlist; `done` is shown when Spotify accepted it, and the
     /// sidebar plus the pages in `reload` are read again so they show the change.
     fn edit(&mut self, op: &'static str, arg: serde_json::Value, done: impl Into<String>, reload: &[&str]) {
@@ -1379,6 +1459,11 @@ impl TonApp {
                     g.see(&c.sub);
                 }
             }
+            Evt::Recommendations(_, Ok(p)) => {
+                for c in &p.candidates {
+                    track(g, &c.track);
+                }
+            }
             Evt::Queue(q) | Evt::Recent(q) => {
                 for t in q {
                     track(g, t);
@@ -1471,11 +1556,19 @@ impl TonApp {
                     if let Err(e) = &r {
                         crate::logger::error(&format!("page load failed ({uri}): {e}"));
                     }
-                    self.pages.insert(uri, match r {
-                        Ok(c) => PageData::Ready(c),
-                        Err(e) => PageData::Failed(e),
-                    });
+                    match r {
+                        Ok(c) => {
+                            self.pages.insert(uri.clone(), PageData::Ready(c));
+                            if uri.starts_with("spotify:playlist:") {
+                                self.request_recommendations(&uri);
+                            }
+                        }
+                        Err(e) => {
+                            self.pages.insert(uri, PageData::Failed(e));
+                        }
+                    }
                 }
+                Evt::Recommendations(uri, r) => self.apply_recommendations(&uri, r),
                 Evt::Search(q, r) => {
                     if let Err(e) = &r {
                         crate::logger::error(&format!("search failed: {e}"));
@@ -3379,6 +3472,7 @@ impl TonApp {
             ui_font_path: None,
             recent_for: None,
             pages: HashMap::new(),
+            recs: HashMap::new(),
             route: Route::Home,
             back: vec![],
             fwd: vec![],
