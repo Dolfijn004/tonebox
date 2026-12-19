@@ -2,7 +2,7 @@
 // It only reads Spotify's own state and calls Spotify's own player functions,
 // so Spotify's engine keeps doing the streaming, the ads and the rules.
 window.__tonebox = (() => {
-  const V = 15;
+  const V = 16;
   const img = (u) => {
     if (!u) return "";
     if (u.startsWith("spotify:image:")) return "https://i.scdn.co/image/" + u.slice(14);

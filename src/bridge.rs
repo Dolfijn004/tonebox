@@ -979,6 +979,12 @@ pub fn port_from_flags(flags: &[String]) -> u16 {
 mod tests {
     use super::*;
 
+    #[test]
+    fn the_bundled_helper_version_matches_the_rust_const() {
+        let line = HELPER.lines().find(|l| l.trim_start().starts_with("const V =")).expect("helper version line");
+        assert_eq!(line.trim(), format!("const V = {HELPER_VERSION};"));
+    }
+
     /// A player that is still starting throws for a moment; that is not a broken engine. A player
     /// that keeps throwing is, and the window says so instead of spinning.
     #[test]

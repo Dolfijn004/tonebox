@@ -70,12 +70,13 @@ impl TonApp {
             let tr = text_clip(&p, pos2(tx, left.center().y - 1.0), Align2::LEFT_BOTTOM, &title, regular(14.0), text, tw);
             // The cover and the title can be dragged onto a playlist, as in Spotify.
             let playing = Track::playing(&st);
-            // The whole song block (cover, title, artists, like) opens the song menu on right-click.
-            if !st.ad && (st.uri.starts_with("spotify:track:") || st.uri.starts_with("spotify:episode:")) {
+            // The whole song block (cover, title, artists, like, empty space) shares one song menu.
+            // The container response is kept and gets the menu after the child widgets below, so
+            // no clickable child (or the like button's tooltip) can swallow the right-click.
+            let np_menu = (!st.ad && (st.uri.starts_with("spotify:track:") || st.uri.starts_with("spotify:episode:"))).then(|| {
                 let info = Rect::from_min_size(left.min, vec2(left_w, rect.height()));
-                let info_resp = ui.interact(info, ui.scope_id().with("np-info"), Sense::hover());
-                self.song_context_menu(&info_resp, &playing, "");
-            }
+                ui.interact(info, ui.scope_id().with("np-info"), Sense::hover())
+            });
             let cover_resp = ui.interact(img, ui.scope_id().with("np-cover"), if st.ad { Sense::hover() } else { Sense::click_and_drag() });
             let title_resp = ui.interact(tr, ui.scope_id().with("np-title"), if st.ad { Sense::click() } else { Sense::click_and_drag() });
             if !st.ad {
@@ -111,6 +112,9 @@ impl TonApp {
                 if resp.on_hover_text(if st.heart { "Remove from Liked Songs" } else { "Save to Liked Songs" }).clicked() {
                     self.control("heart", json!(null));
                 }
+            }
+            if let Some(np_resp) = &np_menu {
+                self.song_context_menu(np_resp, &playing, "");
             }
         } else {
             p.rect_filled(img, 4.0, self.c("card"));
@@ -558,6 +562,88 @@ pub(super) fn device_row(ui: &mut Ui, d: &Device, text: Color32, sub: Color32, h
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    fn collect_texts(shape: &egui::Shape, out: &mut Vec<String>) {
+        match shape {
+            egui::Shape::Text(t) => out.push(t.galley.text().to_string()),
+            egui::Shape::Vec(v) => {
+                for s in v {
+                    collect_texts(s, out);
+                }
+            }
+            _ => {}
+        }
+    }
+
+    #[test]
+    fn right_click_on_every_part_of_the_playing_song_opens_the_shared_song_menu() {
+        use egui::{Event, PointerButton, Pos2, RawInput};
+        let expected = [
+            "Play",
+            "Play next",
+            "Add to queue",
+            "Add to playlist",
+            "Save to your Liked Songs",
+            "Go to album",
+            "Go to artist",
+            "Copy song link",
+        ];
+        for (name, rel) in [("cover", vec2(36.0, 0.0)), ("title", vec2(100.0, -6.0)), ("artist", vec2(100.0, 8.0)), ("heart", vec2(164.0, 0.0)), ("empty", vec2(220.0, 0.0))] {
+            let ctx = egui::Context::default();
+            let mut app = TonApp::test_app(&ctx);
+            app.have_state = true;
+            app.state = PlayerState {
+                uri: "spotify:track:pressure".into(),
+                name: "Pressure".into(),
+                artists: vec![crate::bridge::Named { name: "MIESS".into(), uri: "spotify:artist:miess".into() }],
+                album: crate::bridge::Named { name: "Pressure".into(), uri: "spotify:album:p".into() },
+                ..Default::default()
+            };
+            let mut liked = Collection::default();
+            liked.ctx = LIKED.into();
+            app.pages.insert(LIKED.into(), PageData::Ready(liked));
+            let mut bar = Rect::NOTHING;
+            let gap = app.shape().gap;
+            let half = (gap / 2.0) as i8;
+            let mut time = 0.0;
+            let mut frame = |events: Vec<Event>, app: &mut TonApp, bar: &mut Rect| {
+                time += 0.1;
+                let mut raw = RawInput::default();
+                raw.screen_rect = Some(Rect::from_min_size(Pos2::ZERO, vec2(1440.0, 900.0)));
+                raw.time = Some(time);
+                raw.events = events;
+                ctx.run_ui(raw, |ui| {
+                    egui::Panel::bottom("bar").exact_size(NOW_PLAYING_BAR_HEIGHT + gap).frame(Frame::NONE.inner_margin(Margin { left: half, right: half, top: 0, bottom: half })).show(ui, |ui| {
+                        *bar = ui.max_rect();
+                        app.player_bar(ui);
+                    });
+                })
+            };
+            frame(vec![], &mut app, &mut bar);
+            let p = pos2(bar.left() + rel.x, bar.center().y + rel.y);
+            for _ in 0..8 {
+                frame(vec![Event::PointerMoved(p)], &mut app, &mut bar);
+            }
+            frame(vec![Event::PointerButton { pos: p, button: PointerButton::Secondary, pressed: true, modifiers: Default::default() }], &mut app, &mut bar);
+            frame(
+                vec![Event::PointerButton { pos: p, button: PointerButton::Secondary, pressed: false, modifiers: Default::default() }],
+                &mut app,
+                &mut bar,
+            );
+            assert!(egui::Popup::is_any_open(&ctx), "{name}: no context menu");
+            // The menu content is laid out on the first frame after it opens.
+            let out = frame(vec![Event::PointerMoved(p)], &mut app, &mut bar);
+            let mut labels = Vec::new();
+            for clipped in &out.shapes {
+                collect_texts(&clipped.shape, &mut labels);
+            }
+            for label in expected {
+                assert!(labels.iter().any(|l| l == label), "{name}: menu is missing {label:?}; got {labels:?}");
+            }
+            frame(vec![Event::PointerMoved(p)], &mut app, &mut bar);
+            assert!(egui::Popup::is_any_open(&ctx), "{name}: menu closed on the next frame");
+        }
+    }
 
     #[test]
     fn the_play_button_anchor_keeps_the_controls_inside_at_narrow_widths() {

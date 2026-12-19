@@ -143,6 +143,10 @@ struct Settings {
     follow_spicetify: bool,
     show_npv: bool,
     show_left: bool,
+    /// Your Library order: empty/"recents" keeps Spotify's order, plus name, creator or type.
+    lib_sort: String,
+    /// Local pins for Your Library items, so pinning works without a Spotify write.
+    lib_pinned: Vec<String>,
     cover_glow: bool,
     minimize_spotify: bool,
     right_w: f32,
@@ -179,7 +183,7 @@ struct Settings {
 }
 impl Default for Settings {
     fn default() -> Self {
-        Settings { theme: String::new(), scheme: String::new(), builtin: String::new(), follow_spicetify: true, show_npv: true, show_left: true, cover_glow: true, minimize_spotify: false, right_w: RIGHT_DEFAULT, auto_start: true, hide_engine: true, quit_engine: true, lean_engine: true, custom_css: true, custom_js: false, auto_check_updates: true, skipped_version: String::new(), last_version: String::new(), update_checked_at: 0, update_last_result: String::new(), lyrics_window: false, lyrics_window_rect: [0.0, 0.0, 520.0, 720.0], mini_player: false, mini_rect: [0.0, 0.0, 368.0, 132.0] }
+        Settings { theme: String::new(), scheme: String::new(), builtin: String::new(), follow_spicetify: true, show_npv: true, show_left: true, lib_sort: String::new(), lib_pinned: vec![], cover_glow: true, minimize_spotify: false, right_w: RIGHT_DEFAULT, auto_start: true, hide_engine: true, quit_engine: true, lean_engine: true, custom_css: true, custom_js: false, auto_check_updates: true, skipped_version: String::new(), last_version: String::new(), update_checked_at: 0, update_last_result: String::new(), lyrics_window: false, lyrics_window_rect: [0.0, 0.0, 520.0, 720.0], mini_player: false, mini_rect: [0.0, 0.0, 368.0, 132.0] }
     }
 }
 /// TONEBOX_TRACE=1 prints start-up timings (since the process started) for measuring, and every
@@ -379,6 +383,14 @@ pub struct TonApp {
     lib_filter: Option<&'static str>,
     lib_query: String,
     lib_search_open: bool,
+    /// Home feed chip: 0 All, 1 Music, 2 Podcasts.
+    home_chip: u8,
+    /// Text filter inside a playlist or album track list.
+    collection_filter: String,
+    /// A new playlist being named: (draft name, songs to add after it is made).
+    new_playlist: Option<(String, Vec<String>)>,
+    /// Track selection for multi-select actions: "uri#row" keys.
+    track_selection: Vec<String>,
     queue: Vec<Track>,
     /// The queue panel shows Spotify's play history instead of what's next.
     recent_tab: bool,
@@ -617,6 +629,10 @@ impl TonApp {
             lib_filter: None,
             lib_query: String::new(),
             lib_search_open: false,
+            home_chip: 0,
+            collection_filter: String::new(),
+            new_playlist: None,
+            track_selection: vec![],
             queue: vec![],
             recent_tab: false,
             recent: vec![],
@@ -1131,7 +1147,7 @@ impl TonApp {
         ui.menu_button("Add to playlist", |ui| {
             ui.set_min_width(200.0);
             if ui.button("New playlist").clicked() {
-                self.edit("newPlaylist", json!({"name": name, "uris": [uri]}), format!("Created playlist {name}"), &[]);
+                self.new_playlist = Some((name.to_string(), vec![uri.to_string()]));
                 ui.close();
             }
             ui.separator();
@@ -1727,9 +1743,7 @@ impl TonApp {
                 self.selected = None;
             }
             if pressed(Key::N, ctrl) {
-                let n = self.library.iter().filter(|c| c.kind == "playlist" && c.own).count() + 1;
-                let name = format!("My Playlist #{n}");
-                self.edit("newPlaylist", json!({"name": name, "uris": []}), format!("Created playlist {name}"), &[]);
+                self.new_playlist = Some((String::new(), vec![]));
             }
         }
         // A–B loop: mark where the part starts and ends, or clear it.
@@ -3154,6 +3168,188 @@ impl TonApp {
             }
         }
         ctx.request_repaint();
+    }
+}
+
+#[cfg(test)]
+impl TonApp {
+    /// A TonApp with no engine or bridge thread, for frame tests of the native views.
+    pub(super) fn test_app(ctx: &egui::Context) -> TonApp {
+        let (tx, _cmd_rx) = std::sync::mpsc::channel();
+        let (_evt_tx, rx) = std::sync::mpsc::channel();
+        let (word_out, _word_in) = std::sync::mpsc::channel();
+        let (_word_tx, word_back) = std::sync::mpsc::channel();
+        TonApp {
+            pal: Palette::default_dark(),
+            theme_stamp: None,
+            theme_checked: Instant::now(),
+            setup: SpicetifySetup {
+                found: false,
+                config_path: PathBuf::new(),
+                current_theme: String::new(),
+                color_scheme: String::new(),
+                inject_css: false,
+                replace_colors: false,
+                spotify_path: PathBuf::new(),
+                launch_flags: vec![],
+                extensions: vec![],
+                custom_apps: vec![],
+                themes: vec![],
+                cli: None,
+                version: String::new(),
+            },
+            settings: Settings::default(),
+            bridge: Bridge { tx, rx },
+            conn: Conn::Connected,
+            info: None,
+            state: PlayerState::default(),
+            state_at: Instant::now(),
+            have_state: false,
+            library: vec![],
+            library_loaded: false,
+            lib_filter: None,
+            lib_query: String::new(),
+            lib_search_open: false,
+            home_chip: 0,
+            collection_filter: String::new(),
+            new_playlist: None,
+            track_selection: vec![],
+            queue: vec![],
+            recent_tab: false,
+            recent: vec![],
+            dup_prompt: None,
+            css_text: String::new(),
+            css_saved: String::new(),
+            js_text: String::new(),
+            js_saved: String::new(),
+            js_stamp: None,
+            css_info: custom::CustomCss::default(),
+            custom_tab: 0,
+            zoom_set: false,
+            script_menu: vec![],
+            script_buttons: vec![],
+            script_colors: BTreeMap::new(),
+            script_log: vec![],
+            script_status: None,
+            restyle: false,
+            custom_loaded: false,
+            glyphs: glyphs::Fallbacks::default(),
+            ui_font_path: None,
+            recent_for: None,
+            pages: HashMap::new(),
+            route: Route::Home,
+            back: vec![],
+            fwd: vec![],
+            search_q: String::new(),
+            search_sent: String::new(),
+            search_edit: Instant::now(),
+            search_res: None,
+            focus_search: false,
+            images: Images::new(ctx.clone()),
+            notice: None,
+            right_mode: RightMode::NowPlaying,
+            seek_drag: None,
+            vol_drag: None,
+            selected: None,
+            library_toggle: None,
+            cli_out: Arc::new(Mutex::new(None)),
+            cli_busy: Arc::new(AtomicBool::new(false)),
+            cli_apply: Arc::new(AtomicBool::new(false)),
+            confirm_apply: None,
+            screenshot: None,
+            shot_popout: false,
+            frame: 0,
+            started: Instant::now(),
+            launched_spotify: false,
+            start_after_apply: false,
+            engine_owned: false,
+            hide_until: None,
+            restart_at: None,
+            restart_visible: false,
+            last_launch: None,
+            lean_at: None,
+            lean_round: 0,
+            cache_dirty: false,
+            live_state: false,
+            cache_at: Instant::now(),
+            splash_out: None,
+            engine_shown: false,
+            keep_min_sent: false,
+            bar_width: 500.0,
+            logo: None,
+            mem: (0, 0.0, 0.0),
+            mem_at: Instant::now() - Duration::from_secs(60),
+            installing: Arc::new(AtomicBool::new(false)),
+            install_msg: Arc::new(Mutex::new(None)),
+            player: Player {
+                spotify_dir: PathBuf::new(),
+                spotify: false,
+                store: false,
+                spicetify: None,
+                marketplace: false,
+                patched: false,
+                patch_current: false,
+            },
+            player_at: Instant::now(),
+            install_step: Arc::new(Mutex::new(None)),
+            install_error: Arc::new(Mutex::new(None)),
+            port: 1,
+            update_check: None,
+            update_available: None,
+            update_status: String::new(),
+            update_dialog_open: false,
+            update_download: None,
+            update_setup_launched: false,
+            update_error: None,
+            report: crate::report::ReportState::new(),
+            lyrics: None,
+            lyrics_for: String::new(),
+            lyrics_main: crate::lyrics_view::Scroll::new(),
+            lyrics_pop: crate::lyrics_view::Scroll::new(),
+            lyrics_epoch: 0,
+            frame_probe: None,
+            less_motion: false,
+            less_motion_at: Instant::now(),
+            lyrics_saved_at: Instant::now(),
+            lyrics_asked_at: Instant::now() - Duration::from_secs(5),
+            word_out,
+            word_back,
+            word_asked: String::new(),
+            word_times: None,
+            lyrics_popout: false,
+            lyrics_win: [0.0, 0.0, 520.0, 720.0],
+            lyrics_watch: false,
+            devices_open: false,
+            devices: None,
+            devices_at: Instant::now() - Duration::from_secs(60),
+            devices_busy: None,
+            devices_msg: None,
+            devices_btn: None,
+            mp_urls: Arc::new(Mutex::new(None)),
+            mp_asked: false,
+            ext_busy: Arc::new(AtomicBool::new(false)),
+            ext_done: Arc::new(Mutex::new(None)),
+            ext_confirm_remove: None,
+            ext_stamp: None,
+            ext_checked: Instant::now(),
+            live_at: Instant::now(),
+            rename_playlist: None,
+            delete_playlist: None,
+            search_tab: 0,
+            panel_open: false,
+            timers: crate::timers::Timers::default(),
+            ab: crate::abloop::AbLoop::default(),
+            loop_at: Instant::now(),
+            stats: None,
+            stats_key: String::new(),
+            stats_asked: false,
+            mini: crate::mini::Mini { open: false, rect: [0.0, 0.0, 368.0, 132.0] },
+            mini_saved_at: Instant::now(),
+            fullscreen_open: false,
+            engine_broken: None,
+            loop_song: String::new(),
+            timer_warned: false,
+        }
     }
 }
 
