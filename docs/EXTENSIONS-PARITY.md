@@ -63,7 +63,7 @@ This page lists the extensions that are really used, and where each one stands i
 | Extension | What it does | In Tonebox |
 | --- | --- | --- |
 | Bookmark (`bookmark.js`) | Saves a page, a song, or a moment in a song for later. | `skipped` — it needs its own saved list and a page to browse it. A later round. |
-| New Release (legacy `newRelease.js`) | Collects new releases from the artists you follow. | `skipped` — one release lookup per followed artist is a subsystem of its own, and Spotify's own release list already covers it. |
+| New Release (legacy `newRelease.js`) | Collects new releases from the artists you follow. | `skipped` — one release lookup per followed artist is a subsystem of its own. Tonebox has no release list in its own window; that list exists only in Spotify's own window, which stays hidden unless the person presses "Show Spotify's window". |
 | DJ Mode (legacy `djMode.js`) | A guest queue with the controls hidden. | `skipped` — a party mode is a different product, not a player function. |
 | Web Now Playing (`webnowplaying.js`) | Sends playback to Rainmeter and lets it press the buttons. | `plugin` — Tonebox carries its own working adapter (`extensions/webnowplaying.js`). |
 | YT-Video (bojanraic) | Finds and plays the YouTube video of a track. | `skipped` — it needs a YouTube API key and a video player, which is outside a music player. |
@@ -90,13 +90,13 @@ Every one of these presses only the player's own buttons, through `src/bridge.js
 rest of Tonebox does. None of them touches Spotify's settings, skips an ad, or keeps its own copy of
 the music.
 
-## What was deliberately skipped, and why
+## Audio settings and what was deliberately skipped
 
-- **Crossfade and volume normalisation.** Both are Spotify's own audio settings, and Spotify already
-  does them well. A Tonebox copy would only set the same switch from another place, and could drift
-  out of step with Spotify.
-- **An equaliser.** It needs the audio stream. Tonebox only tells Spotify what to play; it never
-  holds the sound.
+- **Audio settings are not skipped.** Streaming and download quality, volume normalisation,
+  crossfade and a six-band equaliser with presets are written into Spotify's own `prefs` file by
+  `src/app/audio.rs` and `src/app/equalizer.rs`. Spotify reads them at its next start, so Tonebox
+  never holds the audio stream. Tonebox's own equaliser presets live in
+  `%APPDATA%\tonebox\equalizer.json` (`~/.config/tonebox/equalizer.json` on Linux).
 - **Ad blockers.** They break Spotify's terms of use. Tonebox offers a Marketplace extension only
   when the person presses Install, and says what it changes.
 - **New releases, bookmarks and a block list.** Each one is a small subsystem: its own stored list,

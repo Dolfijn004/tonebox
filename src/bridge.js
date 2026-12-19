@@ -363,6 +363,22 @@ window.__tonebox = (() => {
           if (arg.uris?.length) await Spicetify.Platform.PlaylistAPI.add(uri, arg.uris, { after: "end" });
           return uri;
         }
+        // Make a copy of a playlist (name plus " (copy)") with its tracks, in chunks Spotify accepts.
+        case "duplicatePlaylist": {
+          const src = arg.uri;
+          const [m, c] = await Promise.all([
+            Spicetify.Platform.PlaylistAPI.getMetadata(src).catch(() => ({})),
+            Spicetify.Platform.PlaylistAPI.getContents(src, { limit: 10000 }),
+          ]);
+          const base = String(m.name || arg.name || "Playlist").trim() || "Playlist";
+          const uri = await Spicetify.Platform.RootlistAPI.createPlaylist(base + " (copy)", { before: "start" });
+          if (!uri) throw new Error("could not create the playlist");
+          const uris = (c.items || []).map((i) => i.uri).filter((u) => u && u.startsWith("spotify:"));
+          for (let i = 0; i < uris.length; i += 100) {
+            await Spicetify.Platform.PlaylistAPI.add(uri, uris.slice(i, i + 100), { after: "end" });
+          }
+          return uri;
+        }
       }
       return true;
     },

@@ -15,7 +15,7 @@ A light, fast desktop music player for **Windows** and **Linux**, written in Rus
 ## Highlights
 
 - **Ultra-Light Footprint**: ~14 MB RAM and ~1–3% CPU for Tonebox itself, while keeping Spotify's hidden background engine trimmed and undrawn (~32–37 MB RAM instead of hundreds of MB).
-- **Spicetify Themes & Extensions**: Reads your Spicetify themes (colors, fonts, `user.css`), supports live theme switching, and keeps Spicetify extensions running inside Spotify's engine. The **Extensions** page groups every known extension by what it needs, explains each one in Dutch, and shows its real state: a name Spotify or the Marketplace lists without a file shows **Install** instead of a dead row, and an installed extension has **Remove**. Tonebox runs `spicetify apply` itself after such a change, and after a Tonebox update, so Spotify uses it at once. WebNowPlaying gets Tonebox's own small adapter, because the one Spicetify ships retries in a tight loop and seeks to the wrong place. A Marketplace extension such as an adblocker is installed only when you press Install yourself.
+- **Spicetify Themes & Extensions**: Reads your Spicetify themes (colors, fonts, `user.css`), supports live theme switching, and keeps Spicetify extensions running inside Spotify's engine. The **Extensions** page groups every known extension by what it needs, explains each one in English, and shows its real state: a name Spotify or the Marketplace lists without a file shows **Install** instead of a dead row, and an installed extension has **Remove**. Tonebox runs `spicetify apply` itself after such a change, and after a Tonebox update. Spotify uses the change the next time it starts; Tonebox does not restart it by itself. WebNowPlaying gets Tonebox's own small adapter, because the one Spicetify ships retries in a tight loop and seeks to the wrong place. A Marketplace extension such as an adblocker is installed only when you press Install yourself.
 - **Built-in log reporter (Craft Anything's Logging, `0.1.4+`)**: Tonebox writes a rotating runtime log (`%APPDATA%\tonebox\tonebox.log`, or `~/.config/tonebox/tonebox.log` on Linux) and a crash log (`tonebox-crash.log`) next to it. In the top bar, the bug icon opens **Send Logs & Report Issue**, which collects the runtime log, your settings, your Spicetify config and Windows' own crash events, removes private data (user names, tokens, e-mail addresses, IP addresses), and sends one GitHub Issue that an AI agent can work from (`tonebox-issue-v1`). Its **Inspect Logs** tab and **Open log file** button open the runtime log directly.
 - **Lyrics (`0.1.5+`)**: A microphone button appears in the player bar, between the repeat button and the queue and volume controls, only when Spotify can show lyrics: a lyrics extension is enabled in Spicetify's config and its file is really there, or the account is Premium. It opens the lyrics of the song that plays, read from Spotify's own lyrics service. When nothing plays, or Spotify has no lyrics for that song, the page says so in one line; otherwise the button is not shown at all.
 - **Custom CSS & JavaScript (`</>` button)**: Built-in editor for your own styles and scripts stored in `%APPDATA%\tonebox` (Windows) or `~/.config/tonebox` (Linux), with an AI-agent guide in [AGENTS.md](AGENTS.md).
@@ -96,10 +96,19 @@ powershell -ExecutionPolicy Bypass -File build-installer.ps1
 
 ### Useful CLI Flags & Environment Variables
 - `--screenshot <file.png>` — captures the window and exits cleanly
-- `--page <spicetify|extensions|search|customize|report|lyrics>` — opens directly on a specific view
+- `--size <WxH>` — sets the initial window size (used with `--screenshot`)
+- `--open <spotify:uri>` — opens a Spotify page directly
+- `--page <spicetify|extensions|search|customize|report|lyrics|stats|settings|queue|spotify:uri>` — opens directly on a specific view (`logs` and `spotify:` URIs are also accepted)
+- `--search <text>` — starts on the search page with that query
+- `--panel` — opens the **Make it yours** panel at start
+- `--panel-scroll <n>` — starts the panel list `n` rows down (used with `--screenshot`)
 - `TONEBOX_TRACE=1` — prints startup timing trace
+- `TONEBOX_THEME=<id>` — draws one built-in theme without saving it
 - `TONEBOX_NO_CAP=1` — disables the engine memory cap
 - `TONEBOX_NO_MINIMIZE=1` — prevents keeping the hidden Spotify window minimized
+- `TONEBOX_SHOT_POPOUT=WxH` — photographs the small lyrics window instead of the main window (`--screenshot`)
+- `TONEBOX_SHOT_FRAME=<n>` — photographs frame `n` (`--screenshot`)
+- `TONEBOX_FRAME_LOG=<file>` — writes per-frame timing for the lyrics page
 - Installer preview: `Tonebox-Setup.exe --screenshot page.png --page welcome|working|done|failed`
 
 ---
@@ -117,15 +126,19 @@ That file also holds `repo` (default `GekkeTovie/tonebox`), `mode` (`auto`, `gh`
 
 ## Project Structure
 
-- `src/main.rs` & `src/app.rs` — Window lifecycle, UI panels, playback views, Spicetify page, and update modal.
-- `src/lyrics.rs` — When the lyrics button shows, and what Spotify answered for the song that plays.
-- `src/logger.rs`, `src/log_report.rs` & `src/report_ui.rs` — Rotating runtime and crash logger, privacy filter, issue builder and the Report page behind the bug icon.
+- `src/main.rs` & `src/app.rs` — Window lifecycle, app state, event pump, shortcuts and update dialog.
+- `src/app/*.rs` — Native views: `home`, `library`, `collection` (playlists, albums, artists, Liked Songs and search), `player_bar`, `lyrics`, `audio` (Spotify settings), `equalizer`, `extensions`, `spicetify_page`, `customize`, `panel` (Make it yours) and `dialogs`.
+- `src/lyrics.rs`, `src/lyrics_view.rs` & `src/wordlyrics.rs` — Lyrics gating, Spotify lyrics, the lyrics view and pop-out window, and optional word timing from Better Lyrics or Karalyr with a local cache.
+- `src/logger.rs` & `src/report/{mod,build,collect,redact,submit,ui}.rs` — Rotating runtime and crash logger, privacy filter, issue builder and the Report page behind the bug icon.
 - `src/updater.rs` — Built-in GitHub Releases update checker with pure-Rust SHA-256 verification and Tonebox Setup launcher.
 - `src/bridge.rs` & `src/bridge.js` — WebSocket/CDP control bridge to Spotify's background engine.
 - `src/engine.rs` — Background engine launch, window hiding, memory trimming, and watchdog.
-- `src/spicetify.rs` & `src/custom.rs` — Spicetify theme/extension loader and custom CSS/JS engine.
-- `src/themes/` — Built-in colour schemes (dark, light, colourful) and the checks that keep them readable.
-- `installer/` — Standalone Rust + egui Windows installer/uninstaller (`tonebox-setup`).
+- `src/spicetify.rs` & `src/custom.rs` — Spicetify setup, theme and extension loader, and custom CSS/JS engine.
+- `src/extensions.rs` & `src/app/extensions.rs` — Extension catalog, install/remove/update state and the Extensions page.
+- `src/timers.rs`, `src/abloop.rs`, `src/mini.rs`, `src/stats.rs` & `src/fullscreen.rs` — Sleep timer and song reminder, A–B loop, always-on-top mini player, listening figures and full-screen Now Playing.
+- `src/ui_kit.rs` & `src/themes/` — Shared widgets and built-in colour schemes (dark, light, colourful) with readability checks.
+- `shared/player_setup.rs` — Spotify, Spicetify and Marketplace detection and setup shared by the app and the installer.
+- `installer/` (`installer/src/`) — Standalone Rust + egui Windows installer/uninstaller (`tonebox-setup`).
 - `install-linux.sh` — Interactive/scriptable Linux source builder & desktop installer.
 
 ---

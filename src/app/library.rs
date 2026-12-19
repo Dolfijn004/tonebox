@@ -1,5 +1,76 @@
 use super::*;
 
+const LIB_SORTS: [(&str, &str); 4] = [
+    ("", "Recents"),
+    ("added", "Recently added"),
+    ("name", "A–Z"),
+    ("creator", "Creator"),
+];
+
+fn library_sort_key(sort: &str) -> &'static str {
+    match sort {
+        "added" => "added",
+        "name" => "name",
+        "creator" => "creator",
+        _ => "",
+    }
+}
+
+fn library_sort_label(sort: &str) -> &'static str {
+    let key = library_sort_key(sort);
+    LIB_SORTS.iter().find(|(k, _)| *k == key).map(|(_, label)| *label).unwrap_or("Recents")
+}
+
+fn is_pinned(c: &Card, local_pinned: &[String]) -> bool {
+    c.pinned || local_pinned.iter().any(|u| u == &c.uri)
+}
+
+/// Toggle a local pin and return whether it is pinned now.
+fn toggle_pin(local_pinned: &mut Vec<String>, uri: &str) -> bool {
+    if let Some(i) = local_pinned.iter().position(|u| u == uri) {
+        local_pinned.remove(i);
+        false
+    } else {
+        local_pinned.push(uri.to_string());
+        true
+    }
+}
+
+fn creator_of(c: &Card) -> String {
+    c.sub.split(" • ").nth(1).unwrap_or(&c.sub).trim().to_lowercase()
+}
+
+/// Filter and sort Your Library rows. Liked Songs stays first, pinned items come before the rest,
+/// and the chosen sort applies inside both groups. "Recents" keeps Spotify's own order and
+/// "Recently added" reverses it, since the library read is in added order.
+fn library_rows(library: &[Card], filter: Option<&str>, query: &str, sort: &str, local_pinned: &[String]) -> Vec<Card> {
+    let q = query.trim().to_lowercase();
+    let mut rows: Vec<Card> = Vec::new();
+    if filter.is_none() || filter == Some("playlist") {
+        rows.push(Card { kind: "collection".into(), uri: LIKED.into(), name: "Liked Songs".into(), sub: "Playlist".into(), img: String::new(), pinned: true, edit: true, own: true });
+    }
+    rows.extend(library.iter().filter(|c| filter.is_none_or(|f| c.kind == f)).cloned());
+    rows.retain(|c| q.is_empty() || c.name.to_lowercase().contains(&q) || c.sub.to_lowercase().contains(&q));
+    let mut first: Vec<Card> = Vec::new();
+    let mut rest: Vec<Card> = Vec::new();
+    for c in rows {
+        if c.kind == "collection" {
+            first.push(c);
+        } else {
+            rest.push(c);
+        }
+    }
+    match library_sort_key(sort) {
+        "added" => rest.reverse(),
+        "name" => rest.sort_by(|a, b| a.name.to_lowercase().cmp(&b.name.to_lowercase()).then_with(|| a.uri.cmp(&b.uri))),
+        "creator" => rest.sort_by(|a, b| creator_of(a).cmp(&creator_of(b)).then_with(|| a.name.to_lowercase().cmp(&b.name.to_lowercase())).then_with(|| a.uri.cmp(&b.uri))),
+        _ => {}
+    }
+    rest.sort_by(|a, b| is_pinned(b, local_pinned).cmp(&is_pinned(a, local_pinned)));
+    first.extend(rest);
+    first
+}
+
 impl TonApp {
     // ------------------------------------------------------------- library panel
     pub(super) fn library_panel(&mut self, ui: &mut Ui) {
@@ -9,11 +80,15 @@ impl TonApp {
         ui.add_space(12.0);
         ui.horizontal(|ui| {
             ui.add_space(16.0);
-            let (r, resp) = ui.allocate_exact_size(vec2(180.0, 32.0), Sense::click());
+            let title_w = (ui.available_width() - 36.0).max(110.0);
+            let (r, resp) = ui.allocate_exact_size(vec2(title_w, 32.0), Sense::click());
             ui.painter().text(r.left_center(), Align2::LEFT_CENTER, "Your Library", bold(16.0), if resp.hovered() { text } else { mix(text, sub, 0.15) });
             if resp.on_hover_text("Collapse Your Library").clicked() {
                 self.settings.show_left = false;
                 self.save_settings();
+            }
+            if icon_button(ui, Icon::Plus, 28.0, 0.5, sub, text, true).on_hover_text("Create playlist").clicked() {
+                self.new_playlist = Some((String::new(), vec![]));
             }
         });
         ui.add_space(6.0);
@@ -34,27 +109,38 @@ impl TonApp {
         ui.horizontal(|ui| {
             ui.add_space(8.0);
             if self.lib_search_open {
-                let r = ui.add(egui::TextEdit::singleline(&mut self.lib_query).hint_text("Search in Your Library").desired_width(ui.available_width() - 110.0));
+                let r = ui.add(egui::TextEdit::singleline(&mut self.lib_query).hint_text("Search in Your Library").desired_width((ui.available_width() - 150.0).max(80.0)));
                 if r.lost_focus() && self.lib_query.is_empty() {
                     self.lib_search_open = false;
                 }
             } else if icon_button(ui, Icon::Search, 32.0, 0.5, sub, text, true).on_hover_text("Search in Your Library").clicked() {
                 self.lib_search_open = true;
             }
+            let current_key = library_sort_key(&self.settings.lib_sort);
+            let current_label = library_sort_label(&self.settings.lib_sort);
+            let mut sort_pick: Option<&'static str> = None;
             ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
-                ui.add_space(16.0);
-                ui.label(egui::RichText::new("Recents").color(sub).font(regular(14.0)));
+                ui.add_space(12.0);
+                ui.menu_button(egui::RichText::new(format!("{current_label} ▾")).color(sub).font(regular(14.0)), |ui| {
+                    ui.set_min_width(170.0);
+                    for (key, label) in LIB_SORTS {
+                        if ui.selectable_label(current_key == key, label).clicked() {
+                            sort_pick = Some(key);
+                            ui.close();
+                        }
+                    }
+                })
+                .response
+                .on_hover_text("Sort Your Library");
             });
+            if let Some(key) = sort_pick {
+                self.settings.lib_sort = key.to_string();
+                self.save_settings();
+            }
         });
         ui.add_space(4.0);
 
-        let q = self.lib_query.to_lowercase();
-        let mut rows: Vec<Card> = Vec::new();
-        if self.lib_filter.is_none() || self.lib_filter == Some("playlist") {
-            rows.push(Card { kind: "collection".into(), uri: LIKED.into(), name: "Liked Songs".into(), sub: "Playlist".into(), img: String::new(), pinned: true, edit: true, own: true });
-        }
-        rows.extend(self.library.iter().filter(|c| self.lib_filter.is_none_or(|f| c.kind == f)).cloned());
-        rows.retain(|c| q.is_empty() || c.name.to_lowercase().contains(&q) || c.sub.to_lowercase().contains(&q));
+        let rows = library_rows(&self.library, self.lib_filter, &self.lib_query, &self.settings.lib_sort, &self.settings.lib_pinned);
 
         egui::ScrollArea::vertical().id_salt("library").auto_shrink([false, false]).show(ui, |ui| {
             if !self.library_loaded && self.conn == Conn::Connected {
@@ -106,7 +192,7 @@ impl TonApp {
                 let maxw = row.right() - tx - 30.0;
                 text_clip(&p, pos2(tx, img.top() + 3.0), Align2::LEFT_TOP, &c.name, regular(16.0), if playing_here { self.c("accent") } else { text }, maxw);
                 let mut sx = tx;
-                if c.pinned {
+                if is_pinned(&c, &self.settings.lib_pinned) {
                     icons::paint(&p, Rect::from_min_size(pos2(sx, img.top() + 29.0), Vec2::splat(13.0)), Icon::Pin, self.c("accent"));
                     sx += 17.0;
                 }
@@ -120,6 +206,7 @@ impl TonApp {
                     self.go(Route::Open(c.uri.clone()));
                 }
                 let uri = c.uri.clone();
+                let locally_pinned = self.settings.lib_pinned.iter().any(|u| u == &uri);
                 resp.context_menu(|ui| {
                     if ui.button("Play").clicked() {
                         self.play(&uri, None);
@@ -130,6 +217,11 @@ impl TonApp {
                         ui.close();
                     }
                     if c.kind != "collection" {
+                        if ui.button(if locally_pinned { "Unpin" } else { "Pin" }).clicked() {
+                            toggle_pin(&mut self.settings.lib_pinned, &uri);
+                            self.save_settings();
+                            ui.close();
+                        }
                         ui.separator();
                         let kind = match c.kind.as_str() { "album" => "album", "artist" => "artist", "show" => "show", _ => "playlist" };
                         let link = format!("https://open.spotify.com/{kind}/{}", uri.rsplit(':').next().unwrap_or(""));
@@ -166,3 +258,88 @@ impl TonApp {
     }
 
 }
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn card(uri: &str, name: &str, sub: &str, kind: &str) -> Card {
+        Card { kind: kind.into(), uri: uri.into(), name: name.into(), sub: sub.into(), ..Default::default() }
+    }
+
+    fn names(rows: &[Card]) -> Vec<&str> {
+        rows.iter().map(|c| c.name.as_str()).collect()
+    }
+
+    #[test]
+    fn every_sort_key_has_a_label_and_falls_back_to_recents() {
+        assert_eq!(library_sort_label(""), "Recents");
+        assert_eq!(library_sort_label("added"), "Recently added");
+        assert_eq!(library_sort_label("name"), "A–Z");
+        assert_eq!(library_sort_label("creator"), "Creator");
+        assert_eq!(library_sort_label("unknown"), "Recents");
+    }
+
+    #[test]
+    fn recents_keeps_spotify_order_with_pins_first_and_liked_songs_always_first() {
+        let mut a = card("spotify:playlist:a", "Bravo", "Playlist • Zoe", "playlist");
+        let b = card("spotify:playlist:b", "Alpha", "Playlist • Amy", "playlist");
+        let c = card("spotify:album:c", "Charlie", "Album • Bob", "album");
+        a.pinned = true;
+        let rows = library_rows(&[a, b, c], None, "", "", &[]);
+        assert_eq!(names(&rows), ["Liked Songs", "Bravo", "Alpha", "Charlie"]);
+        let rows = library_rows(&rows[1..], None, "", "", &["spotify:album:c".to_string()]);
+        assert_eq!(names(&rows), ["Liked Songs", "Bravo", "Charlie", "Alpha"]);
+    }
+
+    #[test]
+    fn added_reverses_library_order_while_pins_stay_on_top() {
+        let mut a = card("spotify:playlist:a", "Bravo", "Playlist • Zoe", "playlist");
+        let b = card("spotify:playlist:b", "Alpha", "Playlist • Amy", "playlist");
+        let c = card("spotify:playlist:c", "Charlie", "Playlist • Bob", "playlist");
+        a.pinned = true;
+        let rows = library_rows(&[a, b, c], None, "", "added", &[]);
+        assert_eq!(names(&rows), ["Liked Songs", "Bravo", "Charlie", "Alpha"]);
+    }
+
+    #[test]
+    fn name_and_creator_sorts_order_the_unpinned_items() {
+        let cards = vec![
+            card("spotify:playlist:a", "Bravo", "Playlist • Zoe", "playlist"),
+            card("spotify:playlist:b", "Charlie", "Playlist • Amy", "playlist"),
+            card("spotify:playlist:c", "Alpha", "Playlist • Bob", "playlist"),
+        ];
+        let by_name = library_rows(&cards, None, "", "name", &[]);
+        assert_eq!(names(&by_name), ["Liked Songs", "Alpha", "Bravo", "Charlie"]);
+        let by_creator = library_rows(&cards, None, "", "creator", &[]);
+        assert_eq!(names(&by_creator), ["Liked Songs", "Charlie", "Alpha", "Bravo"]);
+    }
+
+    #[test]
+    fn type_filter_and_search_apply_before_sort_and_keep_liked_songs_first() {
+        let cards = vec![
+            card("spotify:playlist:a", "Road trip", "Playlist • Gekke Tovie", "playlist"),
+            card("spotify:album:b", "Road album", "Album • Someone", "album"),
+            card("spotify:playlist:c", "Quiet", "Playlist • Gekke Tovie", "playlist"),
+        ];
+        let albums = library_rows(&cards, Some("album"), "", "", &[]);
+        assert_eq!(names(&albums), ["Road album"]);
+        let found = library_rows(&cards, Some("playlist"), "ROAD", "", &[]);
+        assert_eq!(names(&found), ["Road trip"]);
+        let all = library_rows(&cards, None, "", "name", &[]);
+        assert_eq!(all[0].name, "Liked Songs");
+    }
+
+    #[test]
+    fn local_pins_toggle_and_count_as_pinned() {
+        let c = card("spotify:playlist:a", "Mine", "Playlist • Gekke Tovie", "playlist");
+        let mut pins = Vec::new();
+        assert!(!is_pinned(&c, &pins));
+        assert!(toggle_pin(&mut pins, &c.uri));
+        assert!(is_pinned(&c, &pins));
+        assert!(toggle_pin(&mut pins, &c.uri) == false);
+        assert!(!is_pinned(&c, &pins));
+        assert!(pins.is_empty());
+    }
+}
+

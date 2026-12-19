@@ -4,6 +4,8 @@ Every extension Tonebox can name, where it comes from, whether its file is reall
 what it does. The list is read from Spicetify's own folders and config; a file Tonebox does not know
 still gets a row, with the description from its own header.
 
+> **Historical snapshot (10 December 2026).** This table records the state before the Extensions page was rebuilt and is kept for history. The current catalog lives in `src/extensions.rs` and is in English; the live page reads real file state and the Spicetify/Marketplace lists.
+
 State on 10 December 2026, before the Extensions page was rebuilt:
 
 | Extension | Source | File | Loaded then? | What it does |

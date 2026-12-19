@@ -7,7 +7,7 @@ use std::path::{Path, PathBuf};
 use eframe::egui::Color32;
 
 /// Every colour key Spicetify writes into colors.css, with the fallback it uses
-/// when a scheme leaves the key out (see mechanics sheet: "colors.css defaults").
+/// when a scheme leaves the key out.
 pub const SPICE_KEYS: &[(&str, &str)] = &[
     ("text", "ffffff"),
     ("subtext", "b3b3b3"),

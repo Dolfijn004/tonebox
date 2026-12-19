@@ -133,17 +133,22 @@ impl TonApp {
                         }
                     }
                 }
-                // A playlist's own menu: copy it, or rename or delete it when it is yours.
+                // A playlist's own menu: copy it, duplicate it, or rename or delete it when it is yours.
                 if uri.starts_with("spotify:playlist:") {
                     let own = own_playlist;
                     let mut ask_rename = false;
                     let mut ask_delete = false;
+                    let mut ask_duplicate = false;
                     ui.menu_button(egui::RichText::new("•••").font(bold(15.0)).color(sub), |ui| {
                         ui.set_min_width(180.0);
                         if ui.button("Copy link").clicked() {
                             let id = data.ctx.rsplit(':').next().unwrap_or("");
                             ui.ctx().copy_text(format!("https://open.spotify.com/playlist/{id}"));
                             self.notify("Link copied to clipboard");
+                            ui.close();
+                        }
+                        if ui.button("Make a duplicate").clicked() {
+                            ask_duplicate = true;
                             ui.close();
                         }
                         if own {
@@ -164,6 +169,10 @@ impl TonApp {
                     if ask_delete {
                         self.delete_playlist = Some((data.ctx.clone(), data.name.clone()));
                     }
+                    if ask_duplicate {
+                        let (op, arg, done) = duplicate_playlist_edit(&data.ctx, &data.name);
+                        self.edit(op, arg, done, &[]);
+                    }
                 }
                 if let Some(d) = (!data.desc.is_empty()).then(|| data.desc.clone()) {
                     ui.add_space(12.0);
@@ -181,7 +190,43 @@ impl TonApp {
             }
             let show_album = !uri.starts_with("spotify:album:");
             let show_added = !is_artist && !uri.starts_with("spotify:album:");
-            self.track_table(ui, pad, &data.tracks, &data.ctx, show_album, show_added, !is_artist);
+            // Filter the list locally. The rows stay the real tracks, so play, selection and the
+            // context menu work on the filtered rows exactly as on the full list.
+            if !is_artist {
+                ui.horizontal(|ui| {
+                    ui.add_space(pad);
+                    ui.add(
+                        egui::TextEdit::singleline(&mut self.collection_filter)
+                            .hint_text("Filter songs")
+                            .font(regular(14.0))
+                            .desired_width(240.0),
+                    );
+                    let active = !self.collection_filter.trim().is_empty();
+                    if active && pill(ui, "Clear", Color32::TRANSPARENT, text, Some(sub)).clicked() {
+                        self.collection_filter.clear();
+                    }
+                    if active {
+                        let q = self.collection_filter.trim().to_lowercase();
+                        let n = data.tracks.iter().filter(|t| track_matches_filter(t, &q)).count();
+                        ui.label(egui::RichText::new(format!("{} of {} songs", n, data.tracks.len())).font(regular(13.0)).color(sub));
+                    }
+                });
+                ui.add_space(8.0);
+            }
+            let query = self.collection_filter.trim().to_lowercase();
+            let shown: Vec<Track> = if query.is_empty() {
+                data.tracks.clone()
+            } else {
+                data.tracks.iter().filter(|t| track_matches_filter(t, &query)).cloned().collect()
+            };
+            if !query.is_empty() && shown.is_empty() {
+                ui.horizontal(|ui| {
+                    ui.add_space(pad);
+                    ui.label(egui::RichText::new(format!("No songs match \"{}\"", self.collection_filter.trim())).font(regular(14.0)).color(sub));
+                });
+            } else {
+                self.track_table(ui, pad, &shown, &data.ctx, show_album, show_added, !is_artist);
+            }
             if !data.related.is_empty() {
                 ui.add_space(24.0);
                 self.shelf(ui, pad, "", "Discography", &data.related.clone());
@@ -391,6 +436,22 @@ impl TonApp {
 
 }
 
+/// Whether a track matches the collection filter: title, artists or album, case-insensitive.
+fn track_matches_filter(track: &Track, query: &str) -> bool {
+    let q = query.trim().to_lowercase();
+    if q.is_empty() {
+        return true;
+    }
+    track.name.to_lowercase().contains(&q)
+        || track.album.name.to_lowercase().contains(&q)
+        || track.artists.iter().any(|a| a.name.to_lowercase().contains(&q))
+}
+
+/// The edit command that duplicates a playlist under its own name plus " (copy)".
+fn duplicate_playlist_edit(uri: &str, name: &str) -> (&'static str, serde_json::Value, String) {
+    ("duplicatePlaylist", json!({"uri": uri, "name": name}), format!("Duplicated {name}"))
+}
+
 /// The click action of a collection page's Save pill: Some(true) saves, Some(false) removes.
 /// None means no action: an own playlist that is saved only shows "Saved", because removing it
 /// from Your Library takes it out of the library. Other playlists toggle both ways.
@@ -427,6 +488,32 @@ mod tests {
         // Someone else's playlist keeps the normal Save/Saved toggle.
         assert_eq!(collection_save_action(false, false), Some(true));
         assert_eq!(collection_save_action(false, true), Some(false));
+    }
+
+    #[test]
+    fn the_playlist_filter_matches_title_artists_and_album_case_insensitively() {
+        let t = Track {
+            uri: "spotify:track:p".into(),
+            name: "Pressure".into(),
+            artists: vec![crate::bridge::Named { name: "MIESS".into(), uri: "spotify:artist:m".into() }],
+            album: crate::bridge::Named { name: "Night Drive".into(), uri: "spotify:album:n".into() },
+            ..Default::default()
+        };
+        assert!(track_matches_filter(&t, ""));
+        assert!(track_matches_filter(&t, "  "));
+        assert!(track_matches_filter(&t, "press"));
+        assert!(track_matches_filter(&t, "MIESS"));
+        assert!(track_matches_filter(&t, "drive"));
+        assert!(track_matches_filter(&t, "NIGHT"));
+        assert!(!track_matches_filter(&t, "nothing"));
+    }
+
+    #[test]
+    fn duplicating_a_playlist_sends_its_uri_and_name() {
+        let (op, arg, done) = duplicate_playlist_edit("spotify:playlist:mine", "Happy HxH");
+        assert_eq!(op, "duplicatePlaylist");
+        assert_eq!(arg, json!({"uri": "spotify:playlist:mine", "name": "Happy HxH"}));
+        assert_eq!(done, "Duplicated Happy HxH");
     }
 
     #[test]

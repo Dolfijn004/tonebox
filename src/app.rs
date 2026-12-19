@@ -99,7 +99,59 @@ fn library_edit_op(save: bool) -> &'static str {
     }
 }
 
-// Layout numbers (see MECHANICS.md for where each comes from).
+/// The public Spotify page kind for a card, or None for collections and folders.
+fn card_spotify_kind(kind: &str) -> Option<&'static str> {
+    match kind {
+        "album" => Some("album"),
+        "artist" => Some("artist"),
+        "playlist" => Some("playlist"),
+        "show" => Some("show"),
+        "audiobook" => Some("audiobook"),
+        _ => None,
+    }
+}
+
+fn spotify_id(uri: &str) -> Option<&str> {
+    uri.rsplit(':').next().filter(|id| !id.is_empty())
+}
+
+/// The open.spotify.com link for a card, when it names a real Spotify item.
+fn card_link(c: &Card) -> Option<String> {
+    let kind = card_spotify_kind(&c.kind)?;
+    let id = spotify_id(&c.uri)?;
+    Some(format!("https://open.spotify.com/{kind}/{id}"))
+}
+
+/// The Spotify embed iframe for a card, for pasting into a page.
+fn card_embed(c: &Card) -> Option<String> {
+    let kind = card_spotify_kind(&c.kind)?;
+    let id = spotify_id(&c.uri)?;
+    Some(format!("<iframe src=\"https://open.spotify.com/embed/{kind}/{id}\" width=\"100%\" height=\"352\" frameborder=\"0\" allow=\"autoplay; clipboard-write; encrypted-media; fullscreen; picture-in-picture\" loading=\"lazy\"></iframe>"))
+}
+
+/// The Spotify embed iframe for a song or episode.
+fn song_embed(uri: &str) -> Option<String> {
+    let kind = if uri.starts_with("spotify:track:") {
+        "track"
+    } else if uri.starts_with("spotify:episode:") {
+        "episode"
+    } else {
+        return None;
+    };
+    let id = spotify_id(uri)?;
+    Some(format!("<iframe src=\"https://open.spotify.com/embed/{kind}/{id}\" width=\"100%\" height=\"152\" frameborder=\"0\" allow=\"autoplay; clipboard-write; encrypted-media; fullscreen; picture-in-picture\" loading=\"lazy\"></iframe>"))
+}
+
+/// Which library items a Home chip shows: 0 All, 1 Music, 2 Podcasts.
+fn home_kind_visible(kind: &str, chip: u8) -> bool {
+    match chip {
+        1 => kind != "show" && kind != "audiobook",
+        2 => kind == "show" || kind == "audiobook",
+        _ => true,
+    }
+}
+
+// Layout numbers for the native views.
 /// Lean passes that also force a garbage collection (the first ~minute after start-up).
 const LEAN_GC_ROUNDS: u32 = 2;
 /// Seconds between later lean passes (style and page re-assert plus a trim, no forced GC).
@@ -148,7 +200,6 @@ struct Settings {
     /// Local pins for Your Library items, so pinning works without a Spotify write.
     lib_pinned: Vec<String>,
     cover_glow: bool,
-    minimize_spotify: bool,
     right_w: f32,
     /// Start Spotify's engine by itself when Tonebox opens.
     auto_start: bool,
@@ -183,7 +234,7 @@ struct Settings {
 }
 impl Default for Settings {
     fn default() -> Self {
-        Settings { theme: String::new(), scheme: String::new(), builtin: String::new(), follow_spicetify: true, show_npv: true, show_left: true, lib_sort: String::new(), lib_pinned: vec![], cover_glow: true, minimize_spotify: false, right_w: RIGHT_DEFAULT, auto_start: true, hide_engine: true, quit_engine: true, lean_engine: true, custom_css: true, custom_js: false, auto_check_updates: true, skipped_version: String::new(), last_version: String::new(), update_checked_at: 0, update_last_result: String::new(), lyrics_window: false, lyrics_window_rect: [0.0, 0.0, 520.0, 720.0], mini_player: false, mini_rect: [0.0, 0.0, 368.0, 132.0] }
+        Settings { theme: String::new(), scheme: String::new(), builtin: String::new(), follow_spicetify: true, show_npv: true, show_left: true, lib_sort: String::new(), lib_pinned: vec![], cover_glow: true, right_w: RIGHT_DEFAULT, auto_start: true, hide_engine: true, quit_engine: true, lean_engine: true, custom_css: true, custom_js: false, auto_check_updates: true, skipped_version: String::new(), last_version: String::new(), update_checked_at: 0, update_last_result: String::new(), lyrics_window: false, lyrics_window_rect: [0.0, 0.0, 520.0, 720.0], mini_player: false, mini_rect: [0.0, 0.0, 368.0, 132.0] }
     }
 }
 /// TONEBOX_TRACE=1 prints start-up timings (since the process started) for measuring, and every
@@ -2263,6 +2314,83 @@ impl TonApp {
         resp
     }
 
+    /// The context menu shared by every album, artist, playlist and podcast card (Home,
+    /// shelves, search results, Discography), so a card offers the same actions everywhere.
+    fn card_menu(&mut self, ui: &mut Ui, c: &Card) {
+        if ui.button("Play").clicked() {
+            self.play(&c.uri, None);
+            ui.close();
+        }
+        if ui.button("Open").clicked() {
+            self.go(Route::Open(c.uri.clone()));
+            ui.close();
+        }
+        if c.kind != "collection" {
+            if let Some(link) = card_link(c) {
+                ui.menu_button("Share", |ui| {
+                    if ui.button("Copy link").clicked() {
+                        ui.ctx().copy_text(link.clone());
+                        self.notify("Link copied to clipboard");
+                        ui.close();
+                    }
+                    if let Some(embed) = card_embed(c) {
+                        if ui.button("Copy embed code").clicked() {
+                            ui.ctx().copy_text(embed.clone());
+                            self.notify("Embed code copied");
+                            ui.close();
+                        }
+                    }
+                });
+            }
+            ui.separator();
+            let locally_pinned = self.settings.lib_pinned.iter().any(|u| u == &c.uri);
+            if ui.button(if locally_pinned { "Unpin" } else { "Pin" }).clicked() {
+                if locally_pinned {
+                    self.settings.lib_pinned.retain(|u| u != &c.uri);
+                } else {
+                    self.settings.lib_pinned.push(c.uri.clone());
+                }
+                self.save_settings();
+                ui.close();
+            }
+            let in_library = self.library.iter().any(|x| x.uri == c.uri);
+            if in_library {
+                // An own playlist in Your Library has no remove path: removing it would take the
+                // playlist out of the library. Other items can leave the library safely.
+                if !(c.kind == "playlist" && c.own) {
+                    let label = if c.kind == "artist" { "Unfollow" } else { "Remove from Your Library" };
+                    if ui.button(label).clicked() {
+                        self.toggle_library_saved(&c.uri, false, Some(c.clone()));
+                        ui.close();
+                    }
+                }
+            } else if matches!(c.kind.as_str(), "playlist" | "album" | "artist" | "show" | "audiobook") {
+                let label = if c.kind == "artist" { "Follow" } else { "Save to Your Library" };
+                if ui.button(label).clicked() {
+                    self.toggle_library_saved(&c.uri, true, Some(c.clone()));
+                    ui.close();
+                }
+            }
+            if c.kind == "playlist" {
+                ui.separator();
+                if ui.button("Make a duplicate").clicked() {
+                    self.edit("duplicatePlaylist", json!({"uri": c.uri, "name": c.name}), format!("Duplicated {}", c.name), &[]);
+                    ui.close();
+                }
+                if c.own {
+                    if ui.button("Rename").clicked() {
+                        self.rename_playlist = Some((c.uri.clone(), c.name.clone()));
+                        ui.close();
+                    }
+                    if ui.button("Delete").clicked() {
+                        self.delete_playlist = Some((c.uri.clone(), c.name.clone()));
+                        ui.close();
+                    }
+                }
+            }
+        }
+    }
+
     /// The song menu shared by song tables, the queue rows, the small song rows and the
     /// now-playing bar, so every place offers the same actions. `ctx` is the list or album a
     /// table plays from; an empty `ctx` plays the song on its own.
@@ -2312,6 +2440,20 @@ impl TonApp {
             ui.ctx().copy_text(bridge::song_link(&t.uri));
             ui.close();
         }
+        ui.menu_button("Share", |ui| {
+            if ui.button("Copy song link").clicked() {
+                ui.ctx().copy_text(bridge::song_link(&t.uri));
+                self.notify("Link copied to clipboard");
+                ui.close();
+            }
+            if let Some(embed) = song_embed(&t.uri) {
+                if ui.button("Copy embed code").clicked() {
+                    ui.ctx().copy_text(embed.clone());
+                    self.notify("Embed code copied");
+                    ui.close();
+                }
+            }
+        });
         self.script_menu_items(ui, &t.uri);
     }
 

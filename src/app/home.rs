@@ -28,13 +28,26 @@ impl TonApp {
                 ui.add_space(pad);
                 ui.spacing_mut().item_spacing.x = 8.0;
                 for (i, l) in ["All", "Music", "Podcasts"].iter().enumerate() {
-                    chip(ui, l, i == 0, with_alpha(self.c("main-elevated"), 0.8), text, text);
+                    if chip(ui, l, self.home_chip == i as u8, with_alpha(self.c("main-elevated"), 0.8), text, text).clicked() {
+                        self.home_chip = i as u8;
+                    }
                 }
             });
             ui.add_space(16.0);
             // Shortcut grid (eight items, like the original's two rows of four).
-            let mut quick: Vec<Card> = vec![Card { kind: "collection".into(), uri: "spotify:collection:tracks".into(), name: "Liked Songs".into(), sub: String::new(), img: String::new(), pinned: true, edit: true, own: true }];
-            quick.extend(self.library.iter().filter(|c| c.kind != "folder").take(7).cloned());
+            let chip = self.home_chip;
+            let mut quick: Vec<Card> = Vec::new();
+            if home_kind_visible("collection", chip) {
+                quick.push(Card { kind: "collection".into(), uri: "spotify:collection:tracks".into(), name: "Liked Songs".into(), sub: String::new(), img: String::new(), pinned: true, edit: true, own: true });
+            }
+            quick.extend(self.library.iter().filter(|c| c.kind != "folder" && home_kind_visible(&c.kind, chip)).take(7).cloned());
+            if quick.is_empty() {
+                ui.horizontal(|ui| {
+                    ui.add_space(pad);
+                    ui.label(egui::RichText::new("Nothing in Your Library for this filter yet.").font(regular(14.0)).color(self.c("subtext")));
+                });
+                ui.add_space(8.0);
+            }
             let avail = ui.available_width() - pad * 2.0;
             let cols = if avail > 900.0 { 4 } else { 2 };
             let gap = 8.0;
@@ -66,15 +79,18 @@ impl TonApp {
                         } else if resp.clicked() {
                             self.go(Route::Open(c.uri.clone()));
                         }
+                        let c2 = c.clone();
+                        resp.container_context_menu(|ui| self.card_menu(ui, &c2));
                     }
                 });
                 ui.add_space(gap);
             }
             ui.add_space(24.0);
-            let made: Vec<Card> = self.library.iter().filter(|c| c.sub.contains("Spotify") || c.sub.to_lowercase().contains("made for")).cloned().collect();
-            let mine: Vec<Card> = self.library.iter().filter(|c| c.kind == "playlist" && !made.iter().any(|m| m.uri == c.uri)).cloned().collect();
-            let albums: Vec<Card> = self.library.iter().filter(|c| c.kind == "album").cloned().collect();
-            let artists: Vec<Card> = self.library.iter().filter(|c| c.kind == "artist").cloned().collect();
+            let made: Vec<Card> = self.library.iter().filter(|c| home_kind_visible(&c.kind, chip) && (c.sub.contains("Spotify") || c.sub.to_lowercase().contains("made for"))).cloned().collect();
+            let mine: Vec<Card> = self.library.iter().filter(|c| c.kind == "playlist" && home_kind_visible(&c.kind, chip) && !made.iter().any(|m| m.uri == c.uri)).cloned().collect();
+            let albums: Vec<Card> = self.library.iter().filter(|c| c.kind == "album" && home_kind_visible(&c.kind, chip)).cloned().collect();
+            let artists: Vec<Card> = self.library.iter().filter(|c| c.kind == "artist" && home_kind_visible(&c.kind, chip)).cloned().collect();
+            let podcasts: Vec<Card> = self.library.iter().filter(|c| (c.kind == "show" || c.kind == "audiobook") && home_kind_visible(&c.kind, chip)).cloned().collect();
             let name = self.info.as_ref().map(|i| i.user.clone()).unwrap_or_default();
             if !made.is_empty() {
                 self.shelf(ui, pad, "Made for", &name, &made);
@@ -82,6 +98,7 @@ impl TonApp {
             self.shelf(ui, pad, "", "Your playlists", &mine);
             self.shelf(ui, pad, "", "Albums you saved", &albums);
             self.shelf(ui, pad, "", "Artists you follow", &artists);
+            self.shelf(ui, pad, "", "Podcasts & audiobooks", &podcasts);
             ui.add_space(32.0);
         });
     }
@@ -139,6 +156,54 @@ impl TonApp {
         } else if resp.clicked() {
             self.go(Route::Open(c.uri.clone()));
         }
+        let c2 = c.clone();
+        resp.container_context_menu(|ui| self.card_menu(ui, &c2));
     }
 
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn home_chips_filter_cards_by_kind() {
+        for kind in ["playlist", "album", "artist", "collection", "folder"] {
+            assert!(home_kind_visible(kind, 0), "All shows {kind}");
+            assert!(home_kind_visible(kind, 1), "Music shows {kind}");
+            assert!(!home_kind_visible(kind, 2), "Podcasts hides {kind}");
+        }
+        for kind in ["show", "audiobook"] {
+            assert!(home_kind_visible(kind, 0), "All shows {kind}");
+            assert!(!home_kind_visible(kind, 1), "Music hides {kind}");
+            assert!(home_kind_visible(kind, 2), "Podcasts shows {kind}");
+        }
+    }
+
+    #[test]
+    fn card_share_links_and_embeds_name_the_item() {
+        let playlist = Card { kind: "playlist".into(), uri: "spotify:playlist:abc123".into(), name: "Mix".into(), ..Default::default() };
+        assert_eq!(card_link(&playlist).as_deref(), Some("https://open.spotify.com/playlist/abc123"));
+        let embed = card_embed(&playlist).expect("playlist embed");
+        assert!(embed.contains("https://open.spotify.com/embed/playlist/abc123"), "{embed}");
+        let artist = Card { kind: "artist".into(), uri: "spotify:artist:xyz".into(), ..Default::default() };
+        assert_eq!(card_link(&artist).as_deref(), Some("https://open.spotify.com/artist/xyz"));
+        let show = Card { kind: "show".into(), uri: "spotify:show:ep".into(), ..Default::default() };
+        assert_eq!(card_link(&show).as_deref(), Some("https://open.spotify.com/show/ep"));
+        let liked = Card { kind: "collection".into(), uri: LIKED.into(), ..Default::default() };
+        assert!(card_link(&liked).is_none());
+        assert!(card_embed(&liked).is_none());
+        let folder = Card { kind: "folder".into(), uri: "spotify:folder:f".into(), ..Default::default() };
+        assert!(card_link(&folder).is_none());
+    }
+
+    #[test]
+    fn song_embed_only_accepts_songs_and_episodes() {
+        let track = song_embed("spotify:track:0e5YM3VWkSrEy0Jz6AN0X3").expect("track embed");
+        assert!(track.contains("https://open.spotify.com/embed/track/0e5YM3VWkSrEy0Jz6AN0X3"), "{track}");
+        let episode = song_embed("spotify:episode:abc").expect("episode embed");
+        assert!(episode.contains("https://open.spotify.com/embed/episode/abc"), "{episode}");
+        assert!(song_embed("spotify:artist:abc").is_none());
+        assert!(song_embed("spotify:track:").is_none());
+    }
 }
