@@ -317,20 +317,19 @@ pub enum Evt {
     Transferred(Result<String, String>),
 }
 
-/// How many failed reads in a row mean the engine is not loading at all (about six seconds).
-/// Spotify's own player throws for a moment while it starts or reloads its page; that is not a
-/// broken engine, and the window must not say it is.
-pub const BROKEN_AFTER: u32 = 60;
+/// How many failed reads in a row mean the engine is not loading at all (about twenty seconds).
+/// Spotify's own player throws for a moment while it starts or reloads its page; a cold start can
+/// take ten seconds or more, so that is not a broken engine yet.
+pub const BROKEN_AFTER: u32 = 200;
 
 /// Whether a run of failed reads means the engine is not loading at all.
 pub fn engine_is_broken(failures: u32) -> bool {
     failures >= BROKEN_AFTER
 }
 
-/// How many failed reads in a row mean an engine that answered before stopped answering. Its own
-/// player answers every read, so a few misses are enough; the window looks again every second.
-/// Six seconds also covers a page that Spotify reloads by itself.
-pub const BROKEN_AFTER_STATE: u32 = 6;
+/// How many failed state reads mean an engine that answered before stopped answering. The window
+/// looks again every second, so twenty misses cover a slow page start or a page Spotify reloads.
+pub const BROKEN_AFTER_STATE: u32 = 20;
 
 pub struct Bridge {
     pub tx: Sender<Cmd>,
@@ -838,13 +837,18 @@ impl Worker {
                     }
                     Err(e) if is_socket_error(&e) => result = Err(e),
                     Err(e) => {
-                        state_failures += 1;
-                        self.next_state = Instant::now() + Duration::from_secs(1);
-                        if state_failures >= BROKEN_AFTER_STATE && broken.as_deref() != Some(e.as_str()) {
-                            crate::logger::error(&format!("engine: {e}"));
-                            broken = Some(e.clone());
-                            self.emit(Evt::Broken(Some(e)));
+                        // While the page itself is still loading, `need_refresh` retries quickly and
+                        // `quiet_failures` decides when it is really broken. Only count state misses
+                        // after the page answered once, so a slow start is never flagged in a second.
+                        if !need_refresh {
+                            state_failures += 1;
+                            if state_failures >= BROKEN_AFTER_STATE && broken.as_deref() != Some(e.as_str()) {
+                                crate::logger::error(&format!("engine: {e}"));
+                                broken = Some(e.clone());
+                                self.emit(Evt::Broken(Some(e)));
+                            }
                         }
+                        self.next_state = Instant::now() + Duration::from_secs(1);
                     }
                 }
             }

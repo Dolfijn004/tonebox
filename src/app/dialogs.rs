@@ -56,6 +56,7 @@ impl TonApp {
             return;
         };
         let dl = self.update_download.as_ref().and_then(|s| s.lock().ok().map(|g| g.clone()));
+        let installing = self.update_installing.is_some();
         let text = self.c("text");
         let sub = self.c("subtext");
         let card = self.c("main-elevated");
@@ -88,7 +89,13 @@ impl TonApp {
                     ui.add(egui::Label::new(egui::RichText::new("The notes for this release are on the GitHub page.").font(regular(13.0)).color(sub)).wrap());
                     ui.add_space(12.0);
                 }
-                if let Some(ref d) = dl {
+                if installing {
+                    ui.label(egui::RichText::new("Updating Tonebox…").font(regular(14.0)).color(text));
+                    ui.add_space(8.0);
+                    ui.spinner();
+                    ui.add_space(8.0);
+                    ui.add(egui::Label::new(egui::RichText::new("Tonebox closes and restarts by itself. You don't need to do anything.").font(regular(13.0)).color(sub)).wrap());
+                } else if let Some(ref d) = dl {
                     ui.label(egui::RichText::new(&d.phase).font(regular(13.0)).color(text));
                     ui.add_space(6.0);
                     ui.add(egui::ProgressBar::new(d.frac()).show_percentage());
@@ -127,7 +134,7 @@ impl TonApp {
                     });
                 }
             });
-        if modal.should_close() && dl.as_ref().is_none_or(|d| !d.running) {
+        if !installing && modal.should_close() && dl.as_ref().is_none_or(|d| !d.running) {
             close = true;
         }
         if cancel_dl {

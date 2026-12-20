@@ -424,7 +424,7 @@ pub fn spawn_download_and_verify(
                 match res {
                     Ok(path) => {
                         g.succeeded = true;
-                        g.phase = "Verified — starting Tonebox Setup…".into();
+                        g.phase = "Verified — Tonebox is updating…".into();
                         g.file_path = Some(path);
                     }
                     Err(e) => {
@@ -588,10 +588,21 @@ fn download_and_verify_blocking(
     Ok(dest)
 }
 
-/// Launches the downloaded `Tonebox-Setup-<ver>.exe` so the official Tonebox installer runs.
+/// Arguments for the downloaded `Tonebox-Setup-<ver>.exe`: install without a window, then start the
+/// installed Tonebox again. The old window is closed by the installer once the copy is ready.
+pub const INSTALLER_ARGS: [&str; 2] = ["--silent", "--launch"];
+
+/// Launches the downloaded `Tonebox-Setup-<ver>.exe` in the background so the update finishes and
+/// Tonebox reopens by itself, without a window or terminal to click through.
 pub fn launch_installer(installer_path: &Path) -> Result<(), String> {
-    Command::new(installer_path)
-        .spawn()
+    let mut cmd = Command::new(installer_path);
+    cmd.args(INSTALLER_ARGS);
+    #[cfg(target_os = "windows")]
+    {
+        use std::os::windows::process::CommandExt;
+        cmd.creation_flags(0x0800_0000); // CREATE_NO_WINDOW
+    }
+    cmd.spawn()
         .map(|_| ())
         .map_err(|e| format!("Could not start Tonebox Setup: {e}"))
 }
@@ -759,6 +770,11 @@ mod tests {
             Some("v0.1.9".to_string())
         );
         assert_eq!(tag_from_location("https://github.com/GekkeTovie/tonebox/releases"), None);
+    }
+
+    #[test]
+    fn the_update_installer_runs_silent_and_reopens_tonebox() {
+        assert_eq!(INSTALLER_ARGS, ["--silent", "--launch"]);
     }
 
     #[test]

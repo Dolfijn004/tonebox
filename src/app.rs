@@ -356,6 +356,12 @@ fn app_trace_orphan() {
     trace("closing an engine an earlier Tonebox left behind");
 }
 
+/// How long a freshly started engine gets to answer with live player state before one automatic
+/// recovery (refresh Spicetify or restart the engine) runs.
+const ENGINE_READY_GRACE: Duration = Duration::from_secs(18);
+/// How long the "Updating Tonebox" notice stays readable before the silent installer runs.
+const UPDATE_NOTICE_DELAY: Duration = Duration::from_millis(900);
+
 #[derive(Clone, PartialEq, Debug)]
 enum Route {
     Home,
@@ -531,6 +537,16 @@ pub struct TonApp {
     start_after_apply: bool,
     /// Tonebox started the engine itself (so it also closes it).
     engine_owned: bool,
+    /// After an update or automatic engine start: deadline for the first live player state.
+    engine_deadline: Option<Instant>,
+    /// Automatic engine recoveries used since the last working player state (at most one).
+    engine_recoveries: u8,
+    /// The player has answered with live state since this engine start.
+    engine_ready: bool,
+    /// Start the engine hidden once a background player setup has finished.
+    start_after_setup: bool,
+    /// This launch follows a Tonebox update: show a clear "Finishing the update" status.
+    just_updated: bool,
     /// Keep hiding Spotify's windows until then (they appear a moment after it starts).
     hide_until: Option<Instant>,
     restart_at: Option<Instant>,
@@ -570,6 +586,8 @@ pub struct TonApp {
     update_dialog_open: bool,
     update_download: Option<Arc<Mutex<updater::DownloadProgress>>>,
     update_setup_launched: bool,
+    /// The verified update is about to install: keep the short restart notice on screen.
+    update_installing: Option<Instant>,
     /// Why the last update download or start did not work, shown in the update dialog.
     update_error: Option<String>,
     /// The built-in log reporter: the bug icon in the top bar opens it (see report/ui.rs).
@@ -762,6 +780,11 @@ impl TonApp {
             launched_spotify: false,
             start_after_apply: false,
             engine_owned: false,
+            engine_deadline: None,
+            engine_recoveries: 0,
+            engine_ready: false,
+            start_after_setup: false,
+            just_updated: false,
             hide_until: None,
             restart_at: None,
             restart_visible: false,
@@ -791,6 +814,7 @@ impl TonApp {
             update_dialog_open: false,
             update_download: None,
             update_setup_launched: false,
+            update_installing: None,
             update_error: None,
             report: crate::report::ReportState::new(),
             lyrics: None,
@@ -860,6 +884,7 @@ impl TonApp {
             app.engine_owned = true;
             app.launched_spotify = true;
             app.last_launch = Some(Instant::now());
+            app.engine_deadline = Some(Instant::now() + ENGINE_READY_GRACE);
             if app.settings.hide_engine {
                 app.hide_until = Some(Instant::now() + Duration::from_secs(25));
             }
@@ -939,7 +964,9 @@ impl TonApp {
             app.search_q = q.clone();
             app.route = Route::Search;
         }
-        // Tonebox updated itself: apply Spicetify again by ourselves, so Spotify matches it at once.
+        // Tonebox updated itself: start the player at once when Spicetify's patch is current and
+        // clean. Only refresh Spicetify (and start the player afterwards) when Spotify changed or
+        // the patch is not clean, so an ordinary Tonebox update does not wait for a full apply.
         let before = app.settings.last_version.clone();
         if before != updater::CURRENT_VERSION {
             app.settings.last_version = updater::CURRENT_VERSION.to_string();
@@ -947,8 +974,17 @@ impl TonApp {
             // An empty version with a settings file means an older Tonebox ran: that is an update too.
             if !before.is_empty() || had_settings {
                 crate::logger::info(&format!("Tonebox updated {} -> {}", if before.is_empty() { "an earlier version" } else { &before }, updater::CURRENT_VERSION));
+                app.just_updated = true;
                 if app.setup.found && app.setup.cli.is_some() {
-                    app.apply_after_update();
+                    let player = Player::detect();
+                    let clean = crate::spicetify::patch_problems(&app.setup.spotify_path).is_empty();
+                    if update_needs_spicetify_apply(player.patch_current, clean) {
+                        crate::logger::info("update: refreshing Spicetify before the player starts");
+                        app.repair_engine();
+                    } else {
+                        crate::logger::info("update: Spicetify patch is current; starting the player");
+                        app.begin_engine_start();
+                    }
                 }
             }
         }
@@ -1358,7 +1394,7 @@ impl TonApp {
         p.min(self.state.dur.max(0.0))
     }
 
-    fn poll_updates(&mut self) {
+    fn poll_updates(&mut self, ctx: &egui::Context) {
         let check_res = self
             .update_check
             .as_ref()
@@ -1399,17 +1435,57 @@ impl TonApp {
             self.settings.update_last_result = found;
             self.save_settings();
         }
+        // Hold the "Updating Tonebox" notice for a moment, then start the silent installer. The
+        // installer closes this window, finishes the copy, and opens the new version by itself.
+        if let Some(since) = self.update_installing {
+            if since.elapsed() > Duration::from_secs(30) {
+                self.update_installing = None;
+                self.update_download = None;
+                self.update_setup_launched = false;
+                let msg = "Tonebox Setup did not finish. Restart Tonebox to try again.".to_string();
+                self.update_error = Some(msg.clone());
+                self.notice = Some((msg, Instant::now()));
+            } else if !self.update_setup_launched && since.elapsed() >= UPDATE_NOTICE_DELAY {
+                let path = self
+                    .update_download
+                    .as_ref()
+                    .and_then(|s| s.lock().ok().and_then(|g| g.file_path.clone()));
+                match path {
+                    Some(path) => match updater::launch_installer(&path) {
+                        Ok(()) => {
+                            self.update_setup_launched = true;
+                            self.update_download = None;
+                            crate::logger::info("update: silent installer started");
+                        }
+                        Err(err) => {
+                            self.update_installing = None;
+                            self.update_download = None;
+                            self.update_setup_launched = false;
+                            self.update_error = Some(err.clone());
+                            self.notice = Some((err, Instant::now()));
+                        }
+                    },
+                    None => {
+                        self.update_installing = None;
+                        self.update_download = None;
+                        self.update_setup_launched = false;
+                    }
+                }
+            } else {
+                ctx.request_repaint_after(Duration::from_millis(100));
+            }
+            return;
+        }
         let dl_snap = self.update_download.as_ref().and_then(|s| s.lock().ok().map(|g| g.clone()));
         if let Some(dl) = dl_snap {
-            match update_finish(&dl, self.update_setup_launched, updater::launch_installer) {
+            match update_finish(&dl, self.update_setup_launched) {
                 UpdateFinish::Started => {
-                    // The installer now runs on its own: forget the finished download, so a
-                    // second look at the dialog shows the normal state, not a frozen bar.
-                    self.update_download = None;
+                    self.update_installing = Some(Instant::now());
                     self.update_setup_launched = false;
                     self.update_error = None;
-                    self.update_dialog_open = false;
-                    self.notice = Some(("Tonebox Setup started — follow the installer to finish updating.".into(), Instant::now()));
+                    self.update_dialog_open = true;
+                    crate::logger::info("update: showing restart notice before silent install");
+                    ctx.request_repaint_after(Duration::from_millis(100));
                 }
                 UpdateFinish::Failed(err) => {
                     self.update_download = None;
@@ -1500,7 +1576,7 @@ impl TonApp {
             self.less_motion_at = Instant::now();
             self.less_motion = system_wants_less_motion();
         }
-        self.poll_updates();
+        self.poll_updates(ctx);
         while let Ok(e) = self.bridge.rx.try_recv() {
             self.see_text(&e);
             match e {
@@ -1516,6 +1592,9 @@ impl TonApp {
                             self.lean_at = Some(Instant::now() + Duration::from_secs(3));
                         }
                     }
+                    if c != Conn::Connected {
+                        self.engine_ready = false;
+                    }
                     self.conn = c;
                 }
                 Evt::Info(i) => {
@@ -1527,6 +1606,10 @@ impl TonApp {
                         self.live_state = true;
                         trace("player ready");
                     }
+                    self.engine_ready = true;
+                    self.engine_deadline = None;
+                    self.engine_recoveries = 0;
+                    self.just_updated = false;
                     if s.uri != self.state.uri && self.settings.lean_engine {
                         engine::trim_after_track_change();
                     }
@@ -1608,7 +1691,6 @@ impl TonApp {
                     // Either way the window says it at once, with one button that repairs it.
                     match r {
                         Some(why) => {
-                            crate::logger::error(&format!("engine is not answering: {why}"));
                             let mut reason = why;
                             // A broken page is often caused by a repeated custom-app patch from an
                             // apply. Name the exact declarations on disk next to Spotify's words.
@@ -1622,7 +1704,12 @@ impl TonApp {
                                     }
                                 }
                             }
-                            self.engine_broken = Some(reason);
+                            if reason.contains("still starting") && self.engine_deadline.is_some() {
+                                crate::logger::info("engine: still starting; waiting for the automatic recovery");
+                            } else {
+                                crate::logger::error(&format!("engine is not answering: {reason}"));
+                                self.engine_broken = Some(reason);
+                            }
                         }
                         None => {
                             // Keep a repeated patch on disk reported until the files are shown to
@@ -2774,19 +2861,16 @@ enum UpdateFinish {
     Nothing,
 }
 
-fn update_finish(
-    dl: &updater::DownloadProgress,
-    launched: bool,
-    launch: impl FnOnce(&std::path::Path) -> Result<(), String>,
-) -> UpdateFinish {
+/// Whether an update needs Spicetify's patch refreshed before the player starts. A current, clean
+/// patch needs no `spicetify apply`; a stale patch (Spotify updated itself) or a repeated custom-app
+/// declaration does.
+fn update_needs_spicetify_apply(patch_current: bool, clean: bool) -> bool {
+    !patch_current || !clean
+}
+
+fn update_finish(dl: &updater::DownloadProgress, launched: bool) -> UpdateFinish {
     if dl.finished && dl.succeeded && !launched {
-        match dl.file_path.as_deref() {
-            Some(path) => match launch(path) {
-                Ok(()) => UpdateFinish::Started,
-                Err(err) => UpdateFinish::Failed(err),
-            },
-            None => UpdateFinish::Cleared,
-        }
+        if dl.file_path.is_some() { UpdateFinish::Started } else { UpdateFinish::Cleared }
     } else if dl.finished && !dl.succeeded {
         match dl.error.clone() {
             Some(err) => UpdateFinish::Failed(err),
@@ -3421,7 +3505,13 @@ impl TonApp {
         let accent = self.c("accent");
         let text = self.c("text");
         let sub = self.c("subtext");
-        let status = if self.conn == Conn::Connected { "Loading your library…" } else { "Starting the player…" };
+        let status = if self.just_updated {
+            "Finishing the update…"
+        } else if self.conn == Conn::Connected {
+            "Loading your library…"
+        } else {
+            "Starting the player…"
+        };
 
         // Swallow clicks while it covers the window.
         egui::Area::new(egui::Id::unique("tonebox-splash"))
@@ -3577,6 +3667,11 @@ impl TonApp {
             launched_spotify: false,
             start_after_apply: false,
             engine_owned: false,
+            engine_deadline: None,
+            engine_recoveries: 0,
+            engine_ready: false,
+            start_after_setup: false,
+            just_updated: false,
             hide_until: None,
             restart_at: None,
             restart_visible: false,
@@ -3614,6 +3709,7 @@ impl TonApp {
             update_dialog_open: false,
             update_download: None,
             update_setup_launched: false,
+            update_installing: None,
             update_error: None,
             report: crate::report::ReportState::new(),
             lyrics: None,
@@ -3686,35 +3782,94 @@ mod tests {
     }
 
     #[test]
-    fn a_started_setup_clears_the_update_dialog_state() {
+    fn a_verified_update_gets_a_short_notice_before_the_silent_installer() {
         let dl = finished(true, None, Some(r"C:\Temp\Tonebox-Setup.exe"));
-        let started = update_finish(&dl, false, |p| {
-            assert_eq!(p, std::path::Path::new(r"C:\Temp\Tonebox-Setup.exe"));
-            Ok(())
-        });
-        assert_eq!(started, UpdateFinish::Started);
-        // After the launch the dialog state is cleared, so the next poll does nothing.
-        assert_eq!(update_finish(&dl, true, |_| panic!("must not launch twice")), UpdateFinish::Nothing);
-        // A launch error stays in the dialog as the error line.
-        let failed = update_finish(&dl, false, |_| Err("Could not start Tonebox Setup: no".into()));
-        assert_eq!(failed, UpdateFinish::Failed("Could not start Tonebox Setup: no".into()));
-        // A finished download without a file just clears the progress bar.
+        assert_eq!(update_finish(&dl, false), UpdateFinish::Started);
+        assert_eq!(update_finish(&dl, true), UpdateFinish::Nothing);
         let no_path = finished(true, None, None);
-        assert_eq!(update_finish(&no_path, false, |_| Ok(())), UpdateFinish::Cleared);
+        assert_eq!(update_finish(&no_path, false), UpdateFinish::Cleared);
+        assert_eq!(UPDATE_NOTICE_DELAY, Duration::from_millis(900));
     }
 
     #[test]
     fn a_failed_download_turns_into_the_dialog_error() {
         let msg = "The update checksum file is missing (HTTP 404), so Tonebox did not download or install the update. Try again later.";
         let dl = finished(false, Some(msg), None);
-        assert_eq!(update_finish(&dl, false, |_| Ok(())), UpdateFinish::Failed(msg.to_string()));
-        assert_eq!(update_finish(&finished(false, None, None), false, |_| Ok(())), UpdateFinish::Cleared);
+        assert_eq!(update_finish(&dl, false), UpdateFinish::Failed(msg.to_string()));
+        assert_eq!(update_finish(&finished(false, None, None), false), UpdateFinish::Cleared);
         let running = updater::DownloadProgress {
             running: true,
             finished: false,
             ..finished(false, None, None)
         };
-        assert_eq!(update_finish(&running, false, |_| Ok(())), UpdateFinish::Nothing);
+        assert_eq!(update_finish(&running, false), UpdateFinish::Nothing);
+    }
+
+    #[test]
+    fn an_update_only_refreshes_spicetify_when_the_patch_is_stale_or_broken() {
+        assert!(!update_needs_spicetify_apply(true, true));
+        assert!(update_needs_spicetify_apply(false, true));
+        assert!(update_needs_spicetify_apply(true, false));
+    }
+
+    fn collect_dialog_texts(shape: &egui::Shape, out: &mut Vec<String>) {
+        match shape {
+            egui::Shape::Text(t) => out.push(t.galley.text().to_string()),
+            egui::Shape::Vec(v) => {
+                for s in v {
+                    collect_dialog_texts(s, out);
+                }
+            }
+            _ => {}
+        }
+    }
+
+    #[test]
+    fn the_update_window_says_it_restarts_by_itself_and_stays_open_while_installing() {
+        let ctx = egui::Context::default();
+        let mut app = TonApp::test_app(&ctx);
+        app.update_available = Some(updater::ReleaseInfo {
+            version: "9.9.9".into(),
+            title: "Tonebox 9.9.9".into(),
+            changelog: String::new(),
+            published_at: String::new(),
+            html_url: String::new(),
+            installer_name: Some("Tonebox-Setup-9.9.9.exe".into()),
+            installer_url: Some("https://example.invalid/setup.exe".into()),
+            installer_size: 1,
+            sha256_url: None,
+        });
+        app.update_dialog_open = true;
+        app.update_installing = Some(Instant::now());
+        let escape = egui::Event::Key {
+            key: egui::Key::Escape,
+            physical_key: None,
+            pressed: true,
+            repeat: false,
+            modifiers: egui::Modifiers::NONE,
+        };
+        let mut time = 0.0;
+        let mut frame = |events: Vec<egui::Event>| {
+            time += 0.1;
+            let mut raw = egui::RawInput::default();
+            raw.screen_rect = Some(Rect::from_min_size(egui::Pos2::ZERO, egui::vec2(900.0, 700.0)));
+            raw.time = Some(time);
+            raw.events = events;
+            ctx.run_ui(raw, |_ui| app.update_dialog(&ctx))
+        };
+        let _ = frame(vec![]);
+        let out = frame(vec![]);
+        let mut labels = Vec::new();
+        for clipped in &out.shapes {
+            collect_dialog_texts(&clipped.shape, &mut labels);
+        }
+        assert!(labels.iter().any(|t| t == "Updating Tonebox…"), "labels: {labels:?}");
+        assert!(labels.iter().any(|t| t.contains("closes and restarts by itself")), "labels: {labels:?}");
+        assert!(!labels.iter().any(|t| t == "Download & Run Setup"), "labels: {labels:?}");
+        // Escape must not close the update window while the installer is running.
+        let _ = frame(vec![escape]);
+        assert!(app.update_dialog_open);
+        assert!(app.update_installing.is_some());
     }
 
     #[test]

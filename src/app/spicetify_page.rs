@@ -120,7 +120,9 @@ impl TonApp {
                         ),
                     )
                 }
+                Conn::Searching | Conn::NoPage if self.just_updated => ("Finishing the update…".into(), "Tonebox is applying the update and starting the player by itself. This takes a few seconds.".into()),
                 Conn::Searching | Conn::NoPage => ("Starting the player…".into(), "Tonebox is starting Spotify's player engine in the background. Your library appears here in a moment.".into()),
+                _ if starting && self.just_updated => ("Finishing the update…".into(), "Tonebox is applying the update and starting the player by itself. This takes a few seconds.".into()),
                 _ if starting => ("Starting the player…".into(), "Tonebox is starting Spotify's player engine in the background. Your library appears here in a moment.".into()),
                 _ if !p.ready() => ("Install Spotify first".into(), engine::LINUX_INSTALL_HINT.into()),
                 _ if engine::spotify_running() => (
@@ -204,17 +206,63 @@ impl TonApp {
     pub(super) fn start_spotify(&mut self, minimized: bool) {
         self.launched_spotify = true;
         self.last_launch = Some(Instant::now());
+        self.engine_ready = false;
         let lean = minimized && self.settings.lean_engine;
         let hidden = minimized && self.settings.hide_engine;
+        crate::logger::info(if minimized { "engine: starting Spotify hidden" } else { "engine: starting Spotify" });
         match bridge::launch_spotify(&self.setup.spotify_path, &self.setup.launch_flags, minimized, lean, hidden, minimized && self.settings.quit_engine) {
             Ok(()) => {
                 self.engine_owned = true;
+                self.engine_deadline = Some(Instant::now() + ENGINE_READY_GRACE);
                 if minimized && self.settings.hide_engine {
                     self.hide_until = Some(Instant::now() + Duration::from_secs(25));
                 }
             }
-            Err(e) => self.notify(e),
+            Err(e) => {
+                self.engine_deadline = None;
+                self.notify(e);
+            }
         }
+    }
+
+    /// Starts the player after an update or a forced restart: attach to an engine that already answers
+    /// on the port, otherwise close a leftover Spotify without our port and start a hidden one.
+    pub(super) fn begin_engine_start(&mut self) {
+        self.engine_ready = false;
+        let port_open = std::net::TcpStream::connect_timeout(&([127, 0, 0, 1], self.port).into(), Duration::from_millis(80)).is_ok();
+        if port_open {
+            self.engine_deadline = Some(Instant::now() + ENGINE_READY_GRACE);
+            return;
+        }
+        if engine::spotify_running() {
+            crate::logger::info("engine: closing a Spotify that has no Tonebox port");
+            crate::engine::stop_unconnected();
+            self.restart_visible = false;
+            self.restart_at = Some(Instant::now() + Duration::from_millis(900));
+        } else {
+            self.start_spotify(true);
+        }
+    }
+
+    /// One bounded automatic attempt when a fresh engine did not answer in time: refresh a stale
+    /// Spicetify patch first, otherwise close the stuck engine and start it hidden again.
+    pub(super) fn recover_engine_start(&mut self, reason: &str) {
+        crate::logger::warn(&format!("engine recovery: {reason}"));
+        self.notify("Restarting the player automatically…");
+        self.engine_broken = None;
+        let player = Player::detect();
+        self.player = player.clone();
+        let clean = crate::spicetify::patch_problems(&self.setup.spotify_path).is_empty();
+        if self.setup.found && self.setup.cli.is_some() && update_needs_spicetify_apply(player.patch_current, clean) {
+            crate::logger::info("engine recovery: refreshing Spicetify's patch");
+            self.start_after_setup = true;
+            self.install_engine();
+            return;
+        }
+        crate::engine::stop_unconnected();
+        self.engine_ready = false;
+        self.restart_visible = false;
+        self.restart_at = Some(Instant::now() + Duration::from_millis(1200));
     }
 
     /// Restarts a Spotify that runs without Tonebox's connection as Tonebox's engine.
@@ -303,6 +351,15 @@ impl TonApp {
             self.player = Player::detect();
             self.notify(m);
             self.last_launch = None;
+            if std::mem::take(&mut self.start_after_setup) {
+                if self.player.ready() {
+                    crate::logger::info("engine recovery: player setup finished; starting Spotify");
+                    self.begin_engine_start();
+                } else {
+                    self.just_updated = false;
+                    crate::logger::warn("engine recovery: player setup finished but the player is not ready");
+                }
+            }
         }
         // Standalone: whenever the engine isn't running, start it (every 30 s at most). Not while
         // a repair or an update has closed it on purpose: Spicetify needs those files free.
@@ -312,6 +369,7 @@ impl TonApp {
             && self.restart_at.is_none()
             && !self.installing.load(Ordering::SeqCst)
             && self.last_launch.is_none_or(|t| t.elapsed() > Duration::from_secs(30))
+            && self.engine_broken.is_none()
             && engine::installed(&self.setup.spotify_path)
             && self.player.patch_current
             && !engine::spotify_running()
@@ -353,6 +411,30 @@ impl TonApp {
                 ctx.request_repaint_after(Duration::from_millis(200));
             }
         }
+        // One automatic, bounded recovery when a fresh engine does not answer in time. A slow first
+        // start is left alone until the grace period ends; after one recovery, a real failure stays
+        // visible instead of spinning on "still starting" forever.
+        if let Some(deadline) = self.engine_deadline {
+            if self.engine_ready && self.conn == Conn::Connected {
+                self.engine_deadline = None;
+            } else if Instant::now() >= deadline
+                && self.restart_at.is_none()
+                && !self.installing.load(Ordering::SeqCst)
+                && !self.cli_busy.load(Ordering::SeqCst)
+            {
+                self.engine_deadline = None;
+                if self.engine_recoveries == 0 {
+                    self.engine_recoveries = 1;
+                    self.recover_engine_start("the player did not become ready in time");
+                } else {
+                    crate::logger::warn("engine startup: still not ready after one automatic recovery");
+                    self.engine_broken = Some("Spotify is still starting after an automatic restart.".into());
+                    self.just_updated = false;
+                }
+            } else {
+                ctx.request_repaint_after(Duration::from_millis(200));
+            }
+        }
         // The watchdog thread does the hiding and trimming; this only tells it what's wanted. While
         // Tonebox runs, any Spotify is its engine (it connects to whichever one runs), so its window
         // stays hidden from the very first moment, not only once Tonebox has connected.
@@ -365,14 +447,6 @@ impl TonApp {
             self.bridge.send(Cmd::KeepMinimized(keep_min));
         }
         engine::KEEP_LEAN.store(ours && self.settings.lean_engine && !self.engine_shown, Ordering::SeqCst);
-    }
-
-    /// The apply that follows an update: Spicetify must not start Spotify itself, because that
-    /// window would appear on the person's screen. Tonebox starts the player hidden afterwards.
-    /// Spotify is closed first, because patching its files while it runs or starts leaves the
-    /// running page without Spicetify.
-    pub(super) fn apply_after_update(&mut self) {
-        self.run_cli_wait(vec![extensions::apply_command()], "spicetify apply", Duration::ZERO, true, true);
     }
 
     pub(super) fn run_cli(&mut self, args: Vec<Vec<String>>, label: &str) {
