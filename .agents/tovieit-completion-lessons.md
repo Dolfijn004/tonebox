@@ -206,5 +206,21 @@
   unverified. `getAudioData` returns audio-analysis data (tempo, loudness, key), not
   valence/danceability/energy, so score with labelled proxies.
 - **Check:** mocked Node test printed `BRIDGE_REC_TEST_OK` (primary + fallback + audio cache),
-  `node --check src/bridge.js` exit 0, `cargo test --quiet` 203 passed, `cargo check --quiet`
+  `node --check src/bridge.js` exit 0,   `cargo test --quiet` 203 passed, `cargo check --quiet`
   exit 0; live Spotify was not called.
+
+## 2026-12-20 — Tonebox 0.1.34: live update-to-music measurement
+
+- **Trigger:** an update needs to be checked live after a report of extra manual restarts, and the
+  old Tonebox/Spotify engine is still running when the installer starts.
+- **Next time:** back up `%APPDATA%\tonebox\settings.json`, launch the built installer with the same
+  arguments as the updater (`--silent --launch` in a windowless launch), and measure from that
+  launch to the new engine's first live CDP state and playback. Ignore the old engine's CDP target
+  id so its page cannot count as the new start. Afterward restore the user's settings (keep the
+  new `last_version`), test a real cold start and play/pause, and confirm only one Tonebox process
+  and no installer/Spotify window remain.
+- **Check:** 0.1.34 live update from installed 0.1.33: new version logged `player ready` 5 s after
+  start, fast path skipped `spicetify apply`; CDP ready at 11.2 s and music playing at 14.1 s from
+  installer launch; cold start reached player ready in 5.4 s and played in 8.9 s; `cargo test`
+  206 passed, installer `cargo test` 9 passed; `settings.json` restored with `auto_start: false`.
+
