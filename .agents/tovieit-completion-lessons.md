@@ -224,3 +224,9 @@
   installer launch; cold start reached player ready in 5.4 s and played in 8.9 s; `cargo test`
   206 passed, installer `cargo test` 9 passed; `settings.json` restored with `auto_start: false`.
 
+## 2026-12-22 — Tonebox 0.1.34 release: the update click runs in the OLD version
+
+- **Trigger:** a release fixes how Tonebox launches its downloaded setup (`--silent --launch`), and the next release must be tested by clicking **Download & Run Setup** in the previously installed version.
+- **Next time:** the updater code that runs is the one in the installed old version. 0.1.33 launched the new setup with no arguments, so the new setup would open its window. Make the new setup handle the old caller (check whether its parent process is `Tonebox.exe`, then update silently and reopen) before publishing, and test the real click from the released old setup (`dist/Tonebox-Setup-<old>.exe --silent`), not from a fixed build. Turn the update check on in the UI (`Make it yours` → `Check now`) when `auto_check_updates` is false, and time the click with a script that records UTC before and after the mouse press so the start time is exact.
+- **Check:** 0.1.33 → v0.1.34 live click: setup silent, new Tonebox started 4.3 s after the click, `player ready` at 9.5 s, one Tonebox process, no setup/Spotify window; installer tests 10 passed, cargo test 206 passed; both release assets HTTP 200 with matching size and SHA-256.
+
