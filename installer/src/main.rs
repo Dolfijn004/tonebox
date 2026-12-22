@@ -11,6 +11,8 @@
 //! - `--uninstall` removes it (Settings > Apps runs this).
 //! - `--silent` does it without a window (`--no-desktop`: Start-menu shortcut only).
 //! - `--silent --launch` also opens Tonebox again when the update is done (used by the updater).
+//! - When Tonebox itself started this program without arguments (older Tonebox versions do), it
+//!   updates silently and opens Tonebox again, just like `--silent --launch`.
 //! - `--check [file]` writes what the player setup would still do, and quits (no changes).
 //! - `--screenshot <file.png> [--page welcome|working|done|failed]` saves a picture of the window
 //!   and quits, changing nothing.
@@ -40,10 +42,12 @@ fn main() {
         let _ = std::fs::write(&path, &report);
         std::process::exit(if report.contains("ready") { 0 } else { 1 });
     }
-    if screenshot.is_none() && (has("--silent") || has("/s") || has("/silent")) {
+    // An older Tonebox starts the downloaded setup with no arguments; treat that as an update.
+    let launched_by_tonebox = !uninstall && setup::launched_by_tonebox();
+    if screenshot.is_none() && (has("--silent") || has("/s") || has("/silent") || launched_by_tonebox) {
         let desktop = !has("--no-desktop");
         // The updater passes --launch: after the files are in place, open the new Tonebox again.
-        let launch_after = !uninstall && has("--launch");
+        let launch_after = !uninstall && (has("--launch") || launched_by_tonebox);
         let r = if uninstall { setup::uninstall(false, &|_| {}) } else { setup::install(desktop, &|_| {}) };
         let ok = r.is_ok();
         if ok && launch_after {

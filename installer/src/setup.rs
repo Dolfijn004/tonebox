@@ -39,6 +39,27 @@ mod win {
         pub fn RegDeleteTreeW(key: Hkey, sub: *const u16) -> i32;
         pub fn RegCloseKey(key: Hkey) -> i32;
     }
+    #[link(name = "kernel32")]
+    unsafe extern "system" {
+        pub fn GetCurrentProcessId() -> u32;
+        pub fn CreateToolhelp32Snapshot(flags: u32, pid: u32) -> *mut c_void;
+        pub fn Process32FirstW(snapshot: *mut c_void, entry: *mut ProcessEntry32W) -> i32;
+        pub fn Process32NextW(snapshot: *mut c_void, entry: *mut ProcessEntry32W) -> i32;
+        pub fn CloseHandle(handle: *mut c_void) -> i32;
+    }
+    #[repr(C)]
+    pub struct ProcessEntry32W {
+        pub dw_size: u32,
+        pub cnt_usage: u32,
+        pub th32_process_id: u32,
+        pub th32_default_heap_id: usize,
+        pub th32_module_id: u32,
+        pub cnt_threads: u32,
+        pub th32_parent_process_id: u32,
+        pub pc_pri_class_base: i32,
+        pub dw_flags: u32,
+        pub sz_exe_file: [u16; 260],
+    }
 }
 
 pub fn wide(s: &str) -> Vec<u16> {
@@ -62,6 +83,62 @@ fn tonebox_window() -> *mut std::ffi::c_void {
 /// Whether Tonebox is open right now.
 pub fn tonebox_open() -> bool {
     !tonebox_window().is_null()
+}
+
+/// Whether a process image name is Tonebox itself.
+pub fn is_tonebox_process_name(name: &str) -> bool {
+    name.eq_ignore_ascii_case(EXE_NAME)
+}
+
+/// Whether Tonebox started this setup. Older Tonebox versions run the downloaded setup with no
+/// arguments, so without this the update would open the setup window and wait for a click.
+pub fn launched_by_tonebox() -> bool {
+    unsafe {
+        let snapshot = win::CreateToolhelp32Snapshot(0x2, 0); // TH32CS_SNAPPROCESS
+        if snapshot.is_null() || snapshot as isize == -1 {
+            return false;
+        }
+        let me = win::GetCurrentProcessId();
+        let mut entry = win::ProcessEntry32W {
+            dw_size: std::mem::size_of::<win::ProcessEntry32W>() as u32,
+            cnt_usage: 0,
+            th32_process_id: 0,
+            th32_default_heap_id: 0,
+            th32_module_id: 0,
+            cnt_threads: 0,
+            th32_parent_process_id: 0,
+            pc_pri_class_base: 0,
+            dw_flags: 0,
+            sz_exe_file: [0; 260],
+        };
+        let mut parent = 0u32;
+        let mut ok = win::Process32FirstW(snapshot, &mut entry) != 0;
+        while ok {
+            if entry.th32_process_id == me {
+                parent = entry.th32_parent_process_id;
+                break;
+            }
+            ok = win::Process32NextW(snapshot, &mut entry) != 0;
+        }
+        if parent == 0 {
+            win::CloseHandle(snapshot);
+            return false;
+        }
+        let mut launched = false;
+        entry.dw_size = std::mem::size_of::<win::ProcessEntry32W>() as u32;
+        ok = win::Process32FirstW(snapshot, &mut entry) != 0;
+        while ok {
+            if entry.th32_process_id == parent {
+                let len = entry.sz_exe_file.iter().position(|&c| c == 0).unwrap_or(entry.sz_exe_file.len());
+                let name = String::from_utf16_lossy(&entry.sz_exe_file[..len]);
+                launched = is_tonebox_process_name(&name);
+                break;
+            }
+            ok = win::Process32NextW(snapshot, &mut entry) != 0;
+        }
+        win::CloseHandle(snapshot);
+        launched
+    }
 }
 
 /// Asks the open Tonebox to close (as its close button would) and waits for it.
@@ -286,4 +363,17 @@ pub fn finish() {
 pub fn launch() -> Result<(), String> {
     let dir = install_dir();
     Command::new(dir.join(EXE_NAME)).current_dir(&dir).spawn().map(|_| ()).map_err(|e| format!("Couldn't start Tonebox: {e}"))
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn tonebox_is_recognised_by_its_process_name() {
+        assert!(is_tonebox_process_name("Tonebox.exe"));
+        assert!(is_tonebox_process_name("tonebox.EXE"));
+        assert!(!is_tonebox_process_name("explorer.exe"));
+        assert!(!is_tonebox_process_name("Tonebox-Setup-0.1.34.exe"));
+    }
 }
