@@ -148,6 +148,11 @@ That file also holds `repo` (default `GekkeTovie/tonebox`), `mode` (`auto`, `gh`
 
 ---
 
+## Contributors
+
+- **GekkeTovie** ([@GekkeTovie](https://github.com/GekkeTovie)) — creator and maintainer of Tonebox.
+- **Dolfijn004** ([@Dolfijn004](https://github.com/Dolfijn004)) — the single Spotify-style top bar and the logo that scales with the bar height.
+
 ## License
 
 Licensed under the [MIT License](LICENSE).
