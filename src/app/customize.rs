@@ -295,7 +295,7 @@ impl TonApp {
                         ("--tonebox-mono-font: \"Name\"".into(), "The font for times and code.".into()),
                         ("body { background; color }".into(), "Main background and text colour.".into()),
                         (".Root__main-view, .Root__nav-bar, .Root__right-sidebar { background-color }".into(), "The three panels; they share one colour (--spice-main).".into()),
-                        (".Root__top-container, .Root__now-playing-bar { background-color }".into(), "The window behind the panels and the player bar; one colour (--spice-sidebar).".into()),
+                        (".Root__top-container, .Root__now-playing-bar { background-color }".into(), "The window behind the panels, the top bar and the player bar; one colour (--spice-sidebar).".into()),
                         (".main-card-card { background-color }".into(), "Cards and empty covers (--spice-card).".into()),
                         ("Tonebox.addSongMenuItem(label, uri => ...)".into(), "Adds an item to every song's right-click menu.".into()),
                         ("Tonebox.addButton(label, () => ...)".into(), "Adds a button under Scripts in the top bar.".into()),
