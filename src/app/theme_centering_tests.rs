@@ -157,7 +157,7 @@ fn marketplace_window_alignment_in_actual_workspace() {
                         .find_map(|s| match s {
                             S::Rect(r)
                                 if r.rect.top() < 80.
-                                    && r.rect.top() > 20.
+                                    && r.rect.top() >= 0.
                                     && (r.rect.height() - 48.).abs() < 0.1
                                     && r.rect.width() > 150. =>
                             {
@@ -248,6 +248,77 @@ fn marketplace_window_alignment_in_actual_workspace() {
         "mcloud was centered on the residual content area, not the window"
     );
 }
+// The Marketplace picker swaps the palette in place, without a restart. The one-row top bar reads
+// the same palette every frame, so it must follow that switch. Opt-in raster output with
+// TONEBOX_TOPBAR_LIVE=<dir>; no engine, profile or browser is involved.
+#[test]
+fn topbar_follows_a_live_theme_switch() {
+    let ctx = egui::Context::default();
+    let mut a = TonApp::test_app(&ctx);
+    a.library_loaded = true;
+    a.route = Route::Home;
+    let mut tops = Vec::new();
+    let mut tex = std::collections::HashMap::<egui::TextureId, egui::ColorImage>::new();
+    for (i, (name, scheme)) in [("Marketplace: Ziro", ""), ("Marketplace: Flow", "Ocean"), ("Marketplace: BurntSienna", "")].into_iter().enumerate() {
+        a.settings.builtin = name.into();
+        a.settings.scheme = scheme.into();
+        let b = a.active_builtin();
+        a.pal = b.map(|b| b.palette()).unwrap_or_else(Palette::default_dark);
+        if let Some(e) = crate::themes::catalog::selected(name) {
+            e.apply(scheme, &mut a.pal);
+        }
+        a.normalize_flow_palette();
+        a.install_style(
+            &ctx,
+            crate::spicetify::Theme {
+                name: name.into(),
+                fonts: b.and_then(|b| b.font).into_iter().map(str::to_string).collect(),
+                ..Default::default()
+            },
+        );
+        let mut shot = None;
+        for f in 0..3 {
+            let mut out = ctx.run_ui(
+                egui::RawInput {
+                    screen_rect: Some(Rect::from_min_size(egui::Pos2::ZERO, vec2(1280., 800.))),
+                    time: Some(1. + i as f64 * 5. + f as f64 * 0.2),
+                    ..Default::default()
+                },
+                |ui| {
+                    a.workspace_panels(ui);
+                },
+            );
+            for (id, deltas) in std::mem::take(&mut out.textures_delta.set) {
+                for delta in deltas {
+                    let egui::ImageData::Color(im) = delta.image;
+                    if let Some([x, y]) = delta.pos {
+                        let t = tex.get_mut(&id).unwrap();
+                        for j in 0..im.height() {
+                            for k in 0..im.width() {
+                                t[(x + k, y + j)] = im[(k, j)];
+                            }
+                        }
+                    } else {
+                        tex.insert(id, (*im).clone());
+                    }
+                }
+            }
+            if f == 2 {
+                let mesh = ctx.tessellate(out.shapes, out.pixels_per_point);
+                let img = super::marketplace_capture::raster(1280, 800, &tex, mesh);
+                if let Some(dir) = std::env::var_os("TONEBOX_TOPBAR_LIVE") {
+                    let dir = PathBuf::from(dir);
+                    std::fs::create_dir_all(&dir).unwrap();
+                    img.save(dir.join(format!("live-switch-{}.png", i + 1))).unwrap();
+                }
+                shot = Some(img.into_raw()[..1280 * 60 * 3].to_vec());
+            }
+        }
+        tops.push(shot.unwrap());
+    }
+    assert!(tops[0] != tops[1] && tops[1] != tops[2], "top bar did not follow the live theme switch");
+}
+
 #[test]
 fn narrow_toolbar_keeps_search_clear_of_scripts_and_update() {
     for w in [800., 960., 1440.] {
@@ -300,5 +371,59 @@ fn narrow_toolbar_keeps_search_clear_of_scripts_and_update() {
             search.right() + 4. <= dot.x - 8.,
             "{w}: optional buttons overlay search ({search:?} / {dot:?})"
         );
+    }
+}
+
+#[test]
+fn topbar_logo_scales_with_the_bar_and_stays_centered() {
+    for (w, h) in [(1280., TOPBAR_HEIGHT), (800., TOPBAR_HEIGHT), (1280., 48.)] {
+        let (logo_x, logo_side, left_controls) =
+            TonApp::topbar_left(Rect::from_min_size(egui::Pos2::ZERO, vec2(w, h)));
+        assert!((logo_side - h * 0.4375).abs() < 0.001, "{w}x{h}: logo side is not proportional");
+        assert!((logo_x - h * 0.21875).abs() < 0.001, "{w}x{h}: left margin is not proportional");
+        assert!((left_controls - (logo_x + logo_side + h * 0.15625)).abs() < 0.001,
+            "{w}x{h}: back/forward do not follow the logo");
+        assert!(left_controls + 32.0 * 2.0 < w / 2.0, "{w}x{h}: left controls do not fit");
+
+        let ctx = egui::Context::default();
+        let mut a = TonApp::test_app(&ctx);
+        let logo = ctx.load_texture(
+            "test-logo",
+            egui::ColorImage::from_rgba_unmultiplied([1, 1], &[255, 255, 255, 255]),
+            egui::TextureOptions::LINEAR,
+        );
+        let logo_id = logo.id();
+        a.logo = Some(logo);
+        let out = ctx.run_ui(
+            egui::RawInput {
+                screen_rect: Some(Rect::from_min_size(egui::Pos2::ZERO, vec2(w, h))),
+                ..Default::default()
+            },
+            |ui| a.top_bar(ui),
+        );
+        let ss = painted(&out.shapes);
+        let bounds = ss
+            .iter()
+            .find_map(|s| match s {
+                S::Mesh(m) if m.texture_id == logo_id => {
+                    let (mut l, mut t, mut r, mut b) = (f32::MAX, f32::MAX, f32::MIN, f32::MIN);
+                    for v in &m.vertices {
+                        l = l.min(v.pos.x);
+                        t = t.min(v.pos.y);
+                        r = r.max(v.pos.x);
+                        b = b.max(v.pos.y);
+                    }
+                    Some(Rect::from_min_max(pos2(l, t), pos2(r, b)))
+                }
+                _ => None,
+            })
+            .expect("top bar did not paint the logo");
+        assert!((bounds.width() - logo_side).abs() < 0.01, "{w}x{h}: logo width {:?}", bounds);
+        assert!((bounds.height() - logo_side).abs() < 0.01, "{w}x{h}: logo height {:?}", bounds);
+        assert!((bounds.left() - logo_x).abs() < 0.01, "{w}x{h}: logo x {:?}", bounds);
+        assert!((bounds.center().y - h / 2.0).abs() < 0.01, "{w}x{h}: logo not centered vertically");
+        if h == TOPBAR_HEIGHT {
+            assert!(bounds.width() > 26.0, "{w}: logo is still the old small size ({:?})", bounds);
+        }
     }
 }

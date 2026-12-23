@@ -86,7 +86,7 @@ shows what it did use. A finished theme should have no "Not used" lines.
 | `text` | Main text, titles, icons when hovered |
 | `subtext` | Secondary text (artists, times, labels), idle icons |
 | `main` | The three panels: Your Library, the main view, the right panel |
-| `sidebar` | The window background around the panels, and the player bar |
+| `sidebar` | The window background around the panels, the top bar, and the player bar |
 | `main-elevated` | Raised surfaces: chips, text fields, menus, editors, the search box |
 | `highlight` | A row under the mouse |
 | `highlight-elevated` | The selected or open row |
@@ -102,6 +102,13 @@ shows what it did use. A finished theme should have no "Not used" lines.
 
 `player`, `selected-row`, `button-disabled`, `tab-active`, `misc`, `accent-inactive`, `banner`,
 `border-active` and `header` are accepted, but nothing in Tonebox uses them yet.
+
+**The top bar:** the title bar and the toolbar are one bar, painted with `sidebar`. Change its
+background with `--spice-sidebar`, or with `.Root__top-container { background-color: … }`. That
+colour also paints the window background and the player bar. The search box and Home button use
+`main-elevated`; icons use `text` and `subtext`; the avatar uses `accent`. Tonebox has no separate
+selectors for single elements of the bar: heights, positions and hiding one icon are not supported
+and are listed under "Not used".
 
 **Contrast:**
 - Keep `text` readable on `main`, `sidebar` and `main-elevated`, and `subtext` slightly dimmer

@@ -38,7 +38,8 @@ impl TonApp {
         p.rect_filled(g.expand2(vec2(4., 0.)), 0., self.c("main"));
         p.galley(pos, galley, self.c("subtext"));
         if k == Kind::Terminal && role == "Nav" && r.width() >= 920. {
-            let b = Rect::from_center_size(pos2(r.left() + 145., r.center().y), vec2(88., 28.));
+            // Clear of the logo and back/forward buttons at the left of the one-row top bar.
+            let b = Rect::from_center_size(pos2(r.left() + 181., r.center().y), vec2(88., 28.));
             if ui
                 .put(
                     b,
