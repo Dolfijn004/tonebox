@@ -89,6 +89,40 @@ impl TonApp {
         }
     }
 
+    /// Saves the editor's CSS as a named snippet and applies it as the active custom.css.
+    /// Returns false (and keeps the error) when either write fails, so a pending dialog can stay open.
+    fn save_snippet_and_apply(&mut self, name: &str) -> bool {
+        match custom::write_snippet(name, &self.css_text) {
+            Ok(saved) => {
+                let _ = std::fs::create_dir_all(custom::dir());
+                match std::fs::write(custom::css_path(), &self.css_text) {
+                    Ok(()) => {
+                        self.css_saved = self.css_text.clone();
+                        self.css_baseline = self.css_text.clone();
+                        self.css_snippet = Some(saved.clone());
+                        self.css_name = saved.clone();
+                        self.css_error = None;
+                        self.theme_stamp = None;
+                        self.restyle = true;
+                        self.refresh_snippets();
+                        self.notify(format!("Saved snippet \"{saved}\" and applied it"));
+                        true
+                    }
+                    Err(e) => {
+                        self.set_css_error(format!("Couldn't save custom.css: {e}"));
+                        self.refresh_snippets();
+                        false
+                    }
+                }
+            }
+            Err(e) => {
+                self.set_css_error(e);
+                self.refresh_snippets();
+                false
+            }
+        }
+    }
+
     /// True when the editor text differs from what was last loaded or saved.
     pub(super) fn css_unsaved(&self) -> bool {
         self.css_text != self.css_baseline
@@ -396,15 +430,46 @@ impl TonApp {
                         }
                     });
                     ui.add_space(4.0);
-                    ui.horizontal(|ui| {
+                    ui.horizontal_wrapped(|ui| {
+                        ui.spacing_mut().item_spacing.x = 8.0;
                         ui.add_space(pad);
-                        let field = ui.add(egui::TextEdit::singleline(&mut self.css_name).hint_text("Snippet name (spaces and emoji are fine)").font(regular(13.0)).desired_width(280.0));
+                        let field_w = (w - 365.0).clamp(140.0, 260.0);
+                        let field = ui.add(egui::TextEdit::singleline(&mut self.css_name).hint_text("Snippet name (spaces and emoji are fine)").font(regular(13.0)).desired_width(field_w));
                         if field.lost_focus() && ui.input(|i| i.key_pressed(Key::Enter)) {
                             snippet_save = true;
                         }
                         if ui.add(egui::Button::new(egui::RichText::new("Save snippet").font(bold(13.0)).color(on(accent))).fill(accent).corner_radius(14)).clicked() {
                             snippet_save = true;
                         }
+                        let count = self.css_snippets.len();
+                        let selected = if count == 0 { "No saved stylesheets".to_string() } else { format!("Saved stylesheets ({count})") };
+                        egui::ComboBox::from_id_salt("css-snippets")
+                            .selected_text(selected)
+                            .width(250.0)
+                            .show_ui(ui, |ui| {
+                                ui.set_min_width(250.0);
+                                if self.css_snippets.is_empty() {
+                                    ui.label(egui::RichText::new("No saved stylesheets yet. Name your CSS and click Save snippet to keep it.").font(regular(12.0)).color(sub));
+                                } else {
+                                    for name in self.css_snippets.clone() {
+                                        let current = self.css_snippet.as_deref().is_some_and(|n| n.to_lowercase() == name.to_lowercase());
+                                        ui.horizontal(|ui| {
+                                            ui.label(egui::RichText::new(&name).font(bold(13.0)).color(text));
+                                            if current {
+                                                ui.label(egui::RichText::new("Current").font(regular(11.0)).color(sub));
+                                            }
+                                            ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
+                                                if ui.add(egui::Button::new(egui::RichText::new("Delete").font(regular(13.0)).color(err)).frame(false)).on_hover_text("Delete this saved stylesheet").clicked() {
+                                                    delete_req = Some(name.clone());
+                                                }
+                                                if ui.add(egui::Button::new(egui::RichText::new("Load").font(bold(13.0)).color(accent)).frame(false)).on_hover_text("Load this stylesheet into the editor").clicked() {
+                                                    load_req = Some(name.clone());
+                                                }
+                                            });
+                                        });
+                                    }
+                                }
+                            });
                     });
                     if snippet_save {
                         self.ask_save_snippet();
@@ -415,40 +480,6 @@ impl TonApp {
                             ui.label(egui::RichText::new(e).font(regular(12.0)).color(err));
                         });
                     }
-                    ui.add_space(4.0);
-                    ui.horizontal(|ui| {
-                        ui.add_space(pad);
-                        ui.vertical(|ui| {
-                            ui.set_width(w);
-                            egui::Frame::new().fill(card).corner_radius(8).inner_margin(Margin::same(8)).show(ui, |ui| {
-                                ui.set_width(w - 16.0);
-                                if self.css_snippets.is_empty() {
-                                    ui.label(egui::RichText::new("No saved stylesheets yet. Name your CSS above and click Save snippet to keep it.").font(regular(12.0)).color(sub));
-                                } else {
-                                    egui::ScrollArea::vertical().id_salt("css-snippets").max_height(96.0).auto_shrink([false, true]).show(ui, |ui| {
-                                        ui.set_width(ui.available_width());
-                                        for name in self.css_snippets.clone() {
-                                            ui.horizontal(|ui| {
-                                                let current = self.css_snippet.as_deref().is_some_and(|n| n.to_lowercase() == name.to_lowercase());
-                                                ui.label(egui::RichText::new(&name).font(bold(13.0)).color(text));
-                                                if current {
-                                                    ui.label(egui::RichText::new("Current").font(regular(11.0)).color(sub));
-                                                }
-                                                ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
-                                                    if ui.add(egui::Button::new(egui::RichText::new("Delete").font(regular(13.0)).color(err)).frame(false)).on_hover_text("Delete this saved stylesheet").clicked() {
-                                                        delete_req = Some(name.clone());
-                                                    }
-                                                    if ui.add(egui::Button::new(egui::RichText::new("Load").font(bold(13.0)).color(accent)).frame(false)).on_hover_text("Load this stylesheet into the editor").clicked() {
-                                                        load_req = Some(name.clone());
-                                                    }
-                                                });
-                                            });
-                                        }
-                                    });
-                                }
-                            });
-                        });
-                    });
                     if let Some(name) = load_req {
                         self.ask_load_snippet(&name);
                     }
@@ -605,6 +636,8 @@ impl TonApp {
         let danger = self.c("notification-error");
         let radius = self.card_radius();
         let error = self.css_error.clone();
+        let mut draft_name = self.css_name.clone();
+        let mut name_edited = false;
         let mut primary = false;
         let mut discard = false;
         let mut cancel = false;
@@ -616,7 +649,19 @@ impl TonApp {
                     CssPrompt::Unsaved(_) => {
                         ui.label(egui::RichText::new("Unsaved CSS changes").font(bold(20.0)).color(text));
                         ui.add_space(8.0);
-                        ui.add(egui::Label::new(egui::RichText::new("Your CSS has changes that aren't saved. Save them to custom.css before you continue, or discard them?").font(regular(14.0)).color(sub)).wrap());
+                        let target = custom::validate_snippet_name(&draft_name).ok();
+                        let message = match &target {
+                            Some(name) => format!("Your CSS has changes that aren't saved. Save them to \"{name}.css\" before you continue, or discard them?"),
+                            None => "Your CSS has changes that aren't saved. Give the snippet a name below to save them, or discard them?".to_string(),
+                        };
+                        ui.add(egui::Label::new(egui::RichText::new(message).font(regular(14.0)).color(sub)).wrap());
+                        ui.add_space(12.0);
+                        ui.label(egui::RichText::new("Snippet name").font(regular(12.0)).color(sub));
+                        ui.add_space(4.0);
+                        let field = ui.add(egui::TextEdit::singleline(&mut draft_name).hint_text("Snippet name (spaces and emoji are fine)").font(regular(13.0)).desired_width(ui.available_width()));
+                        if field.changed() {
+                            name_edited = true;
+                        }
                         if let Some(e) = &error {
                             ui.add_space(8.0);
                             ui.add(egui::Label::new(egui::RichText::new(e).font(regular(13.0)).color(danger)).wrap());
@@ -679,6 +724,12 @@ impl TonApp {
                 }
             });
         let closed = modal.should_close();
+        if matches!(prompt, CssPrompt::Unsaved(_)) {
+            self.css_name = draft_name;
+            if name_edited {
+                self.css_error = None;
+            }
+        }
         let choice = if primary {
             Some(CssDialogChoice::Primary)
         } else if discard {
@@ -698,12 +749,15 @@ impl TonApp {
     fn resolve_css_dialog(&mut self, prompt: CssPrompt, choice: CssDialogChoice, ctx: Option<&egui::Context>) {
         match prompt {
             CssPrompt::Unsaved(action) => match choice {
-                CssDialogChoice::Primary => {
-                    if self.save_css() {
-                        self.css_prompt = None;
-                        self.finish_css_action(action, ctx);
+                CssDialogChoice::Primary => match custom::validate_snippet_name(&self.css_name) {
+                    Ok(name) => {
+                        if self.save_snippet_and_apply(&name) {
+                            self.css_prompt = None;
+                            self.finish_css_action(action, ctx);
+                        }
                     }
-                }
+                    Err(e) => self.set_css_error(e),
+                },
                 CssDialogChoice::Discard => {
                     self.css_prompt = None;
                     self.discard_css_edits();
@@ -910,6 +964,78 @@ mod tests {
     }
 
     #[test]
+    fn unsaved_dialog_names_the_snippet_file_or_asks_for_a_name() {
+        let ctx = egui::Context::default();
+        let mut app = TonApp::test_app(&ctx);
+        app.css_saved = "body{color:red}".into();
+        app.css_baseline = "body{color:red}".into();
+        app.css_text = "body{color:red}\n/* edit */".into();
+        app.css_snippet = Some("Midnight Rose".into());
+        app.css_name = "Midnight Rose".into();
+        app.css_prompt = Some(CssPrompt::Unsaved(CssAction::CloseWindow));
+
+        let _ = dialog_labels(&ctx, &mut app, 0.1, vec![]);
+        let labels = dialog_labels(&ctx, &mut app, 0.2, vec![]);
+        assert!(labels.iter().any(|t| t.contains("Midnight Rose.css")), "labels: {labels:?}");
+        assert!(labels.iter().any(|t| t == "Snippet name"), "labels: {labels:?}");
+
+        // Without a snippet name the text must not mention a wrong file name.
+        app.css_snippet = None;
+        app.css_name.clear();
+        let _ = dialog_labels(&ctx, &mut app, 0.3, vec![]);
+        let labels = dialog_labels(&ctx, &mut app, 0.4, vec![]);
+        assert!(labels.iter().any(|t| t.contains("Give the snippet a name below")), "labels: {labels:?}");
+        assert!(!labels.iter().any(|t| t.contains("custom.css") || t.contains("Midnight Rose.css")), "labels: {labels:?}");
+    }
+
+    #[test]
+    fn save_and_apply_without_a_valid_name_keeps_the_dialog_and_the_edits() {
+        let ctx = egui::Context::default();
+        let mut app = TonApp::test_app(&ctx);
+        app.route = Route::Customize;
+        app.css_saved = "body{color:red}".into();
+        app.css_baseline = "body{color:red}".into();
+        app.css_text = "body{color:red}\n/* edit */".into();
+        app.css_prompt = Some(CssPrompt::Unsaved(CssAction::Navigate(Route::Home)));
+
+        // No name: the save must not silently proceed and navigate away.
+        app.resolve_css_dialog(CssPrompt::Unsaved(CssAction::Navigate(Route::Home)), CssDialogChoice::Primary, None);
+        assert_eq!(app.route, Route::Customize);
+        assert!(matches!(app.css_prompt, Some(CssPrompt::Unsaved(CssAction::Navigate(Route::Home)))));
+        assert!(app.css_unsaved());
+        assert!(app.css_error.as_deref().is_some_and(|e| e.contains("Give the snippet a name")), "error: {:?}", app.css_error);
+
+        // Invalid name: same thing, with the existing name validation message.
+        app.css_name = "bad/name".into();
+        app.resolve_css_dialog(CssPrompt::Unsaved(CssAction::Navigate(Route::Home)), CssDialogChoice::Primary, None);
+        assert_eq!(app.route, Route::Customize);
+        assert!(matches!(app.css_prompt, Some(CssPrompt::Unsaved(CssAction::Navigate(Route::Home)))));
+        assert!(app.css_unsaved());
+        assert!(app.css_error.as_deref().is_some_and(|e| e.contains("can't contain")), "error: {:?}", app.css_error);
+    }
+
+    #[test]
+    fn edits_from_a_failed_save_still_trigger_the_unsaved_check_before_loading() {
+        let ctx = egui::Context::default();
+        let mut app = TonApp::test_app(&ctx);
+        app.css_saved = "body{color:red}".into();
+        app.css_baseline = "body{color:red}".into();
+        app.css_text = "body{color:red}\n/* edit */".into();
+        app.css_name.clear();
+        app.resolve_css_dialog(CssPrompt::Unsaved(CssAction::Navigate(Route::Home)), CssDialogChoice::Primary, None);
+        assert!(app.css_error.is_some());
+        assert!(app.css_unsaved(), "the failed save leaves the edit dirty");
+
+        // Going back and loading another snippet must ask about those edits first.
+        app.resolve_css_dialog(CssPrompt::Unsaved(CssAction::Navigate(Route::Home)), CssDialogChoice::Cancel, None);
+        assert!(app.css_unsaved());
+        let action = CssAction::LoadSnippet { name: "Other".into(), text: "body{color:blue}".into() };
+        app.request_css_action(action.clone());
+        assert_eq!(app.css_prompt, Some(CssPrompt::Unsaved(action)));
+        assert_eq!(app.css_text, "body{color:red}\n/* edit */", "the load waits for the answer");
+    }
+
+    #[test]
     fn a_failed_snippet_name_keeps_the_dialog_closed_and_shows_an_error() {
         let ctx = egui::Context::default();
         let mut app = TonApp::test_app(&ctx);
@@ -919,6 +1045,19 @@ mod tests {
         app.ask_save_snippet();
         assert!(app.css_prompt.is_none(), "an invalid name never asks to overwrite");
         assert!(app.css_error.as_deref().is_some_and(|e| e.contains("can't contain")), "error: {:?}", app.css_error);
+    }
+
+    fn dialog_labels(ctx: &egui::Context, app: &mut TonApp, time: f64, events: Vec<egui::Event>) -> Vec<String> {
+        let mut raw = egui::RawInput::default();
+        raw.screen_rect = Some(Rect::from_min_size(egui::Pos2::ZERO, egui::vec2(1000.0, 760.0)));
+        raw.time = Some(time);
+        raw.events = events;
+        let out = ctx.run_ui(raw, |_ui| app.customize_dialog(ctx));
+        let mut labels = Vec::new();
+        for clipped in &out.shapes {
+            collect_texts(&clipped.shape, &mut labels);
+        }
+        labels
     }
 
     fn collect_texts(shape: &egui::Shape, out: &mut Vec<String>) {
