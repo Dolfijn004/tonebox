@@ -15,6 +15,10 @@ serde_json = "1.0.154"
 tungstenite = { version = "0.30.0", default-features = false, features = ["handshake"] }
 ureq = "3.6.0"
 
+# Windows: the main window handle, for native title-bar dragging and resizing.
+[target.'cfg(target_os = "windows")'.dependencies]
+raw-window-handle = "0.6.2"
+
 # Linux: open the window on X11 or Wayland.
 [target.'cfg(target_os = "linux")'.dependencies]
 eframe = { version = "0.38.0", default-features = false, features = ["x11", "wayland"] }

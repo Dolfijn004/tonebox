@@ -3199,6 +3199,7 @@ dependencies = [
  "eframe",
  "getrandom 0.4.3",
  "image",
+ "raw-window-handle",
  "serde",
  "serde_json",
  "skrifa",

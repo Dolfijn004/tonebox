@@ -553,6 +553,13 @@ pub struct TonApp {
     /// --screenshot with TONEBOX_SHOT_POPOUT=WxH photographs the small lyrics window instead.
     shot_popout: bool,
     frame: u64,
+    /// Windows: the main window's handle, for native title-bar dragging and resizing.
+    #[cfg(target_os = "windows")]
+    hwnd: isize,
+    /// Windows: the last title-bar press (time, position), to spot a double click on the press
+    /// frame. The native move loop takes the button release, so egui never sees the two clicks.
+    #[cfg(target_os = "windows")]
+    title_press: Option<(Instant, egui::Pos2)>,
     started: Instant,
     launched_spotify: bool,
     /// The apply after an update asks Spicetify not to start Spotify; Tonebox starts it hidden once
@@ -731,6 +738,14 @@ impl TonApp {
                 }
             }
         });
+        #[cfg(target_os = "windows")]
+        let hwnd = {
+            use raw_window_handle::{HasWindowHandle as _, RawWindowHandle};
+            match cc.window_handle().map(|h| h.as_raw()) {
+                Ok(RawWindowHandle::Win32(h)) => h.hwnd.get(),
+                _ => 0,
+            }
+        };
         let mut app = TonApp {
             #[cfg(test)] offline_fixture: false,
             shared_receiver:None,shared_pending:None,
@@ -803,6 +818,10 @@ impl TonApp {
             screenshot: screenshot.map(|path| Screenshot { path, requested: false, done: Arc::new(AtomicBool::new(false)) }),
             shot_popout: false,
             frame: 0,
+            #[cfg(target_os = "windows")]
+            hwnd,
+            #[cfg(target_os = "windows")]
+            title_press: None,
             started: Instant::now(),
             launched_spotify: false,
             start_after_apply: false,
@@ -2251,8 +2270,8 @@ impl TonApp {
     // ------------------------------------------------------------------ title bar
     /// Tonebox draws its own title bar (the OS one is off): the logo and the name on the left and
     /// minimize, maximize or restore and close on the right. The empty part drags the window and a
-    /// double click toggles maximize; both go through egui's own viewport commands, so there is no
-    /// drag layer of our own.
+    /// double click toggles maximize. On Windows both use the native move loop and the native
+    /// double-click timing, so a drag starts on the press frame and no winit drag gate is involved.
     fn title_bar(&mut self, ui: &mut Ui) {
         let rect = ui.max_rect();
         let ctx = ui.ctx().clone();
@@ -2271,13 +2290,43 @@ impl TonApp {
             right -= bw + 2.0;
         }
 
-        // What is left of the bar drags the window.
-        let drag = ui.interact(Rect::from_min_max(rect.min, pos2(right - 6.0, rect.max.y)), ui.scope_id().with("title-drag"), Sense::click_and_drag());
-        // Only a real movement starts the window drag: a plain click would put Windows in its own
-        // drag loop, which swallows the second click of a double click.
-        if drag.drag_started() && !maximized && ctx.input(|i| i.pointer.is_decidedly_dragging()) {
-            ctx.send_viewport_cmd(egui::ViewportCommand::StartDrag);
+        // What is left of the bar drags the window. The drag starts on the press frame itself, like
+        // a native title bar: egui's own drag_started waits for movement, and a late start can miss
+        // Windows' move loop. On Windows the move loop is started directly (see native_drag), which
+        // also works when the window is not focused yet and never touches winit's drag gate.
+        let bar = Rect::from_min_max(rect.min, pos2(right - 6.0, rect.max.y));
+        let drag = ui.interact(bar, ui.scope_id().with("title-drag"), Sense::click_and_drag());
+        let pressed = ctx.input(|i| i.pointer.primary_pressed());
+        let press_pos = ctx.input(|i| i.pointer.press_origin());
+        if pressed && press_pos.is_some_and(|p| bar.contains(p)) {
+            #[cfg(target_os = "windows")]
+            {
+                let p = press_pos.unwrap_or_default();
+                // The resize grips along the top, left and top-left corner sit over the bar; a
+                // press there belongs to resize_grips, not to the title bar.
+                let full = ctx.content_rect();
+                let on_grip = p.x < full.left() + 4.0
+                    || p.y < full.top() + 4.0
+                    || (p.x < full.left() + 12.0 && p.y < full.top() + 12.0);
+                if !on_grip {
+                    let dbl = self.title_press.is_some_and(|(t, q)| {
+                        t.elapsed() <= std::time::Duration::from_millis(500) && (q - p).length() <= 6.0
+                    });
+                    if dbl {
+                        self.title_press = None;
+                        ctx.send_viewport_cmd(egui::ViewportCommand::Maximized(!maximized));
+                    } else {
+                        self.title_press = Some((Instant::now(), p));
+                        self.native_drag(2); // HTCAPTION
+                    }
+                }
+            }
+            #[cfg(not(target_os = "windows"))]
+            if !maximized {
+                ctx.send_viewport_cmd(egui::ViewportCommand::StartDrag);
+            }
         }
+        #[cfg(not(target_os = "windows"))]
         if drag.double_clicked() {
             ctx.send_viewport_cmd(egui::ViewportCommand::Maximized(!maximized));
         }
@@ -2324,10 +2373,38 @@ impl TonApp {
         }
     }
 
+    /// Starts Windows' own move or resize loop for the main window from a hit-test code (HTCAPTION
+    /// for the title bar, HTLEFT and the like for the resize grips). winit's drag_window and
+    /// begin_resize set a gate that is only cleared on WM_EXITSIZEMOVE; when a posted message does
+    /// not start a real loop, that gate stays on and silently drops every later drag and resize.
+    /// Posting the message here skips that gate: the window follows the mouse from the first
+    /// press, focused or not. A plain click returns from the loop on the button release.
+    #[cfg(target_os = "windows")]
+    fn native_drag(&self, hit: u32) {
+        if self.hwnd == 0 {
+            return;
+        }
+        #[link(name = "user32")]
+        unsafe extern "system" {
+            fn ReleaseCapture() -> i32;
+            fn PostMessageW(hwnd: *mut core::ffi::c_void, msg: u32, wparam: usize, lparam: isize) -> i32;
+            fn GetCursorPos(p: *mut [i32; 2]) -> i32;
+        }
+        let mut p = [0i32; 2];
+        unsafe {
+            GetCursorPos(&mut p);
+            let lparam = (((p[1] as i16 as u16) as isize) << 16) | ((p[0] as i16 as u16) as isize);
+            ReleaseCapture();
+            // WM_NCLBUTTONDOWN: Windows runs the move or resize loop in its window procedure.
+            PostMessageW(self.hwnd as *mut core::ffi::c_void, 0x00A1, hit as usize, lparam);
+        }
+    }
+
     /// The OS title bar is off, so the window keeps its resize borders here: four thin edges and
-    /// four corners, each of them egui's own `BeginResize`.
+    /// four corners. On Windows each starts Windows' native resize loop; elsewhere it is egui's
+    /// own `BeginResize`.
     fn resize_grips(&mut self, ctx: &egui::Context, full: Rect) {
-        use egui::{CursorIcon, PointerButton, ResizeDirection as Dir, ViewportCommand};
+        use egui::{CursorIcon, PointerButton, ResizeDirection as Dir};
         const B: f32 = 4.0;
         const C: f32 = 12.0;
         let (l, t, r, b) = (full.left(), full.top(), full.right(), full.bottom());
@@ -2346,7 +2423,22 @@ impl TonApp {
             if rect.contains(p) {
                 ctx.set_cursor_icon(cursor);
                 if ctx.input(|i| i.pointer.button_pressed(PointerButton::Primary)) {
-                    ctx.send_viewport_cmd(ViewportCommand::BeginResize(dir));
+                    #[cfg(target_os = "windows")]
+                    {
+                        let hit = match dir {
+                            Dir::NorthWest => 13,
+                            Dir::North => 12,
+                            Dir::NorthEast => 14,
+                            Dir::West => 10,
+                            Dir::East => 11,
+                            Dir::SouthWest => 16,
+                            Dir::South => 15,
+                            Dir::SouthEast => 17,
+                        };
+                        self.native_drag(hit);
+                    }
+                    #[cfg(not(target_os = "windows"))]
+                    ctx.send_viewport_cmd(egui::ViewportCommand::BeginResize(dir));
                 }
                 break;
             }
@@ -3935,6 +4027,10 @@ impl TonApp {
             screenshot: None,
             shot_popout: false,
             frame: 0,
+            #[cfg(target_os = "windows")]
+            hwnd: 0,
+            #[cfg(target_os = "windows")]
+            title_press: None,
             started: Instant::now(),
             launched_spotify: false,
             start_after_apply: false,
