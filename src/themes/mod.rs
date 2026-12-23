@@ -1,9 +1,10 @@
 //! Tonebox's own themes.
 //!
 //! Each theme keeps the mood and the colours of a well-known Spicetify theme, rebuilt on the
-//! colours Tonebox paints with (`--spice-*`, see AGENTS.md). No CSS from those themes is copied:
+//! colours Tonebox paints with (`--spice-*`, see AGENTS.md). The original eleven profiles are palette interpretations:
 //! only the palette, with Tonebox's own names for the surfaces. The origin of every palette is in
-//! the NOTICE file next to the source.
+//! the NOTICE file next to the source. The separate Marketplace ports also ship pinned upstream
+//! CSS and licensing as inert source references; egui never executes that CSS or theme.js.
 //!
 //! A theme is a list of Spicetify colour names and hex values. `Palette` fills in every other
 //! name with Spicetify's default, the same way a Spicetify colour scheme does.
@@ -13,9 +14,16 @@ use eframe::egui::Color32;
 use crate::spicetify::Palette;
 pub use crate::spicetify::parse_hex;
 
+pub mod expressive;
 pub mod colorful;
+pub mod drastic;
 pub mod dark;
 pub mod light;
+pub mod marketplace;
+pub mod extras_visual;
+pub mod external;
+pub mod album_dynamic;
+pub mod catalog;
 
 /// Where a theme sits in the picker. The order here is the order the picker draws them in.
 #[derive(Clone, Copy, PartialEq, Eq)]
@@ -95,6 +103,9 @@ impl Default for Shape {
 
 /// What each theme does to the shape of the window.
 pub fn shape(name: &str) -> Shape {
+    if let Some(sh)=external::shape(name).or_else(||extras_visual::shape(name)){return sh;}
+    if name==album_dynamic::NAME {return Shape{zoom:1.03,radius:16,gap:12.0,row:58.0};}
+    if let Some(s)=expressive::shape(name){return s}
     match name {
         // Dribbblish floats its panels and breathes: a little larger than the default.
         "Dribbblish Lime" => Shape { zoom: 1.06, radius: 16, gap: 14.0, row: 60.0 },
@@ -118,6 +129,8 @@ pub fn shape(name: &str) -> Shape {
         "Ziro Violet" => Shape { zoom: 1.09, radius: 20, gap: 16.0, row: 62.0 },
         // Cotton Candy sits between the two.
         "Cotton Candy" => Shape { zoom: 1.02, radius: 12, gap: 10.0, row: 56.0 },
+        marketplace::STARRY => Shape { zoom: 1.0, radius: 8, gap: 8.0, row: 56.0 },
+        marketplace::SIENNA => Shape { zoom: 1.0, radius: 4, gap: 6.0, row: 56.0 },
         _ => Shape::default(),
     }
 }
@@ -125,7 +138,7 @@ pub fn shape(name: &str) -> Shape {
 /// Every theme that ships with Tonebox, dark first, then light, then colourful.
 pub fn all() -> Vec<&'static BuiltinTheme> {
     let mut out: Vec<&'static BuiltinTheme> = Vec::new();
-    for list in [dark::THEMES, light::THEMES, colorful::THEMES] {
+    for list in [dark::THEMES, light::THEMES, colorful::THEMES, marketplace::THEMES, expressive::THEMES, external::THEMES, extras_visual::THEMES, album_dynamic::THEMES] {
         out.extend(list.iter());
     }
     out

@@ -76,6 +76,8 @@ See [INSTALLATION.md](INSTALLATION.md#linux) for Arch, Debian/Ubuntu, Fedora, an
 
 ## Make It Yours (Themes, Custom CSS & JS)
 
+- Open **Make it yours → Browse Marketplace themes** for native layouts and 114 original colour schemes. The searchable offline snapshot distinguishes 23 local matches (including one palette-only) from 253 source-only listings. Spotify web HTML/JS is not executed. See the [complete compatibility matrix and original credits](themes/marketplace/CATALOG.md).
+
 - Tonebox automatically follows your active Spicetify theme or lets you pick any installed theme & scheme inside Tonebox.
 - Click the **`</>`** icon in the top bar to edit custom CSS and JavaScript stored in `%APPDATA%\tonebox` (`~/.config/tonebox` on Linux).
 - Want an AI agent to craft a custom theme or script? Point it at [`AGENTS.md`](AGENTS.md) (a copy is also placed in your settings folder).
@@ -149,3 +151,6 @@ That file also holds `repo` (default `GekkeTovie/tonebox`), `mode` (`auto`, `gh`
 ## License
 
 Licensed under the [MIT License](LICENSE).
+
+### Spicetify Marketplace themes
+Use the **Themes** screen for the offline official collection and a searchable community catalog. Original colours, native layout/component ports, and source-only listings are distinguished; no remote theme script is automatically executed. See the [coverage, credits and original sources](themes/marketplace/CATALOG.md).

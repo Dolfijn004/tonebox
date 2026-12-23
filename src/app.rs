@@ -26,21 +26,30 @@ use crate::ui_kit::*;
 use crate::updater;
 
 // The panel behind the sliders button, Spotify's settings page and its equaliser.
+mod album_dynamic;
+mod external;
+mod extras_visual;
 mod audio;
 mod equalizer;
 mod panel;
 mod collection;
 mod customize;
 mod dialogs;
+mod drastic;
+mod mcloud;
 #[path = "app/extensions.rs"]
 mod extension_page;
 mod home;
+mod expressive;
 mod library;
 mod lyrics;
 mod player_bar;
 mod spicetify_page;
+mod marketplace_browser;
 #[cfg(test)]
 mod queue_tests;
+#[cfg(test)]
+mod marketplace_capture;
 
 /// Volume change per mouse-wheel notch over the volume bar (5%, half the Ctrl+arrow step).
 const VOLUME_WHEEL_STEP: f32 = 0.05;
@@ -199,6 +208,9 @@ pub const SPLASH_FADE_S: f32 = 0.35;
 #[serde(default)]
 struct Settings {
     discord: crate::rich_presence::Preferences,
+    drastic: drastic::Preferences,
+    mcloud_still: bool,
+    mcloud_full_controls:bool,
     theme: String,
     scheme: String,
     /// The built-in Tonebox theme in use; empty means a Spicetify theme is in use.
@@ -211,6 +223,8 @@ struct Settings {
     /// Local pins for Your Library items, so pinning works without a Spotify write.
     lib_pinned: Vec<String>,
     cover_glow: bool,
+    still_sky: bool,
+    sky_full_controls: bool,
     right_w: f32,
     /// Start Spotify's engine by itself when Tonebox opens.
     auto_start: bool,
@@ -245,7 +259,7 @@ struct Settings {
 }
 impl Default for Settings {
     fn default() -> Self {
-        Settings { discord: Default::default(), theme: String::new(), scheme: String::new(), builtin: String::new(), follow_spicetify: true, show_npv: true, show_left: true, lib_sort: String::new(), lib_pinned: vec![], cover_glow: true, right_w: RIGHT_DEFAULT, auto_start: true, hide_engine: true, quit_engine: true, lean_engine: true, custom_css: true, custom_js: false, auto_check_updates: true, skipped_version: String::new(), last_version: String::new(), update_checked_at: 0, update_last_result: String::new(), lyrics_window: false, lyrics_window_rect: [0.0, 0.0, 520.0, 720.0], mini_player: false, mini_rect: [0.0, 0.0, 368.0, 132.0] }
+        Settings { mcloud_still:false, mcloud_full_controls:false, drastic: Default::default(), discord: Default::default(), theme: String::new(), scheme: String::new(), builtin: String::new(), follow_spicetify: true, show_npv: true, show_left: true, lib_sort: String::new(), lib_pinned: vec![], cover_glow: true, still_sky: false, sky_full_controls: false, right_w: RIGHT_DEFAULT, auto_start: true, hide_engine: true, quit_engine: true, lean_engine: true, custom_css: true, custom_js: false, auto_check_updates: true, skipped_version: String::new(), last_version: String::new(), update_checked_at: 0, update_last_result: String::new(), lyrics_window: false, lyrics_window_rect: [0.0, 0.0, 520.0, 720.0], mini_player: false, mini_rect: [0.0, 0.0, 368.0, 132.0] }
     }
 }
 /// TONEBOX_TRACE=1 prints start-up timings (since the process started) for measuring, and every
@@ -448,11 +462,16 @@ impl FrameProbe {
 }
 
 pub struct TonApp {
+    #[cfg(test)]
+    offline_fixture: bool,
     setup: SpicetifySetup,
     settings: Settings,
+    shared_receiver: Option<crate::shared_link::Receiver>,
+    shared_pending: Option<crate::shared_link::Pending>,
     presence: crate::rich_presence::Service,
     pal: Palette,
     theme_stamp: Option<SystemTime>,
+    album_sample: Option<Option<[Color32; 3]>>,
     theme_checked: Instant,
     bridge: Bridge,
     conn: Conn,
@@ -711,9 +730,12 @@ impl TonApp {
             }
         });
         let mut app = TonApp {
+            #[cfg(test)] offline_fixture: false,
+            shared_receiver:None,shared_pending:None,
             presence: Default::default(),
             pal: Palette::default_dark(),
             theme_stamp: None,
+            album_sample: None,
             theme_checked: Instant::now(),
             setup,
             settings,
@@ -1005,6 +1027,100 @@ impl TonApp {
         app
     }
 
+    pub fn listen_for_shared_tracks(
+        &mut self,
+        ctx: &egui::Context,
+        cold: Option<crate::shared_link::Track>,
+    ) {
+        if self.screenshot.is_some() {
+            return;
+        }
+        let wake = ctx.clone();
+        self.shared_receiver =
+            crate::shared_link::Receiver::start(move || wake.request_repaint()).ok();
+        self.shared_pending = cold.map(crate::shared_link::Pending::new);
+    }
+    fn receive_shared_links(&mut self, ctx: &egui::Context) {
+        if let Some(track) = self
+            .shared_receiver
+            .as_ref()
+            .and_then(|r| r.inbox.try_iter().last())
+        {
+            self.shared_pending = Some(crate::shared_link::Pending::new(track));
+            ctx.send_viewport_cmd(egui::ViewportCommand::Minimized(false));
+            ctx.send_viewport_cmd(egui::ViewportCommand::Focus);
+        }
+    }
+    fn pump_shared_links(&mut self, ctx: &egui::Context) {
+        let Some(p) = self.shared_pending.as_mut() else {
+            return;
+        };
+        if Instant::now() >= p.until {
+            let url = p.track.spotify_url();
+            self.shared_pending = None;
+            ctx.open_url(egui::OpenUrl::new_tab(url));
+            self.notify("ToneBox's player didn't answer. Opening this track in Spotify.");
+        } else {
+            if !p.sent && self.conn == Conn::Connected && self.engine_ready {
+                p.sent = true;
+                self.bridge
+                    .send(Cmd::SharedPlay(p.track.clone(), p.until, p.ticket.clone()));
+            } else if !p.attempted_boot && !p.sent && self.conn != Conn::Connected {
+                p.attempted_boot = true;
+                // A clicked play link may start a missing local engine, but must never kill or repatch an existing Spotify.
+                if !self.launched_spotify
+                    && !self.cli_busy.load(Ordering::SeqCst)
+                    && self.setup.found
+                    && crate::engine::installed(&self.setup.spotify_path)
+                    && !crate::engine::spotify_running()
+                {
+                    self.start_spotify(true);
+                }
+            }
+            ctx.request_repaint_after(Duration::from_millis(250));
+        }
+    }
+
+    fn shared_play_result(
+        &mut self,
+        ctx: &egui::Context,
+        ticket: crate::shared_link::Ticket,
+        outcome: crate::shared_link::Outcome,
+    ) {
+        // A successful API invocation is not playback: only a live, exact-URI State confirms it.
+        if outcome == crate::shared_link::Outcome::Accepted
+            || !self
+                .shared_pending
+                .as_ref()
+                .is_some_and(|p| p.ticket.same(&ticket) && p.sent)
+        {
+            return;
+        }
+        let pending = self.shared_pending.take().unwrap();
+        match outcome {
+            crate::shared_link::Outcome::Unavailable => {
+                ctx.open_url(egui::OpenUrl::new_tab(pending.track.spotify_url()));
+                self.notify("ToneBox couldn't play this track. Opening Spotify.");
+            }
+            crate::shared_link::Outcome::Ad => {
+                self.notify("Spotify is playing an ad. Open the link again after it finishes.")
+            }
+            crate::shared_link::Outcome::Accepted => {}
+        }
+    }
+    fn observe_shared_play(&mut self, s: &PlayerState) {
+        if s.playing
+            && !s.ad
+            && !s.buffering
+            && self
+                .shared_pending
+                .as_ref()
+                .is_some_and(|p| p.sent && p.track.spotify_uri() == s.uri)
+        {
+            self.shared_pending = None;
+        }
+    }
+
     fn set_presence_options(&mut self) {
         let on=self.settings.discord.enabled && self.settings.discord.id().is_some() && self.screenshot.is_none();
         self.bridge.send(Cmd::PresenceWatch(on,on && self.settings.discord.avatar));
@@ -1031,13 +1147,20 @@ impl TonApp {
     }
 
     /// The built-in theme the person picked, if any.
+    fn render_profile(&self) -> &str {
+        crate::themes::catalog::selected(&self.settings.builtin).map(|e| e.profile).unwrap_or(&self.settings.builtin)
+    }
     fn active_builtin(&self) -> Option<&'static crate::themes::BuiltinTheme> {
-        crate::themes::find(&self.settings.builtin)
+        crate::themes::find(self.render_profile())
     }
 
     /// The shape the active theme gives the window (scale, corners, gap, row height).
     fn shape(&self) -> crate::themes::Shape {
-        self.active_builtin().map(|b| crate::themes::shape(b.name)).unwrap_or_default()
+        match self.catalog_family() {
+            "Blossom" => crate::themes::Shape {gap:0.,..Default::default()},
+            "SharkBlue" => crate::themes::Shape {gap:8.,radius:8,..Default::default()},
+            _=>self.active_builtin().map(|b| crate::themes::shape(b.name)).unwrap_or_default(),
+        }
     }
 
     /// Corner rounding for cards, read from the active theme.
@@ -1046,6 +1169,7 @@ impl TonApp {
     }
 
     fn active_theme(&self) -> (String, String) {
+        if let Some(e)=crate::themes::catalog::selected(&self.settings.builtin) { return (e.name.into(),self.settings.scheme.clone()); }
         if let Some(b) = self.active_builtin() {
             return (b.name.to_string(), String::new());
         }
@@ -1070,12 +1194,15 @@ impl TonApp {
 
     /// Colours and fonts from the chosen Spicetify theme.
     fn apply_theme(&mut self, ctx: &egui::Context) {
+        self.album_sample = None;
         let (t, s) = self.active_theme();
         let builtin = self.active_builtin();
         self.pal = match builtin {
             Some(b) => b.palette(),
             None => self.setup.palette(&t, &s),
         };
+        if let Some(e)=crate::themes::catalog::selected(&self.settings.builtin) { e.apply(&self.settings.scheme,&mut self.pal); }
+        self.normalize_flow_palette();
         self.theme_stamp = self.theme_files_stamp();
         let theme = match builtin {
             Some(b) => crate::spicetify::Theme { name: b.name.to_string(), fonts: b.font.map(|f| vec![f.to_string()]).unwrap_or_default(), ..Default::default() },
@@ -1099,6 +1226,10 @@ impl TonApp {
         if let Some(f) = self.css_info.mono_font.clone() {
             theme.mono_fonts.insert(0, f);
         }
+        self.install_style(ctx, theme);
+    }
+
+    fn install_style(&mut self, ctx: &egui::Context, theme: crate::spicetify::Theme) {
         // The theme's own shape (how large the window draws) unless the person's CSS sets a zoom.
         let shape_zoom = self.active_builtin().map(|b| crate::themes::shape(b.name).zoom).unwrap_or(1.0);
         match self.css_info.zoom {
@@ -1130,12 +1261,25 @@ impl TonApp {
         let has_bold = load("theme-bold", bold_file);
         let mono_font = theme.mono_fonts.iter().find_map(|f| font_file(f)).or_else(|| font_file("Consolas"));
         let has_mono = load("theme-mono", mono_font);
-        if has_ui {
+        // BurntSienna explicitly requests Montserrat. Bundle the upstream OFL font: no
+        // network request or OS installation. A personal custom font always takes precedence.
+        let bundled_ui = self.port_sienna() && self.css_info.font.is_none();
+        if bundled_ui {
+            let bytes = include_bytes!("../themes/marketplace/BurntSienna/font/Montserrat.ttf");
+            for (key, weight) in [("theme-ui",400.0),("theme-bold",700.0)] {
+                let mut data = egui::FontData::from_static(bytes);
+                data.tweak.coords.push(b"wght", weight);
+                fonts.font_data.insert(key.into(), Arc::new(data));
+            }
+        }
+        if has_ui || bundled_ui {
             fonts.families.entry(egui::FontFamily::Proportional).or_default().insert(0, "theme-ui".into());
         }
         if has_mono {
             fonts.families.entry(egui::FontFamily::Monospace).or_default().insert(0, "theme-mono".into());
         }
+        let expressive_mono=matches!(self.expressive_kind(),Some(crate::themes::expressive::Kind::Text|crate::themes::expressive::Kind::Terminal)) && self.css_info.font.is_none();
+        if expressive_mono {let mut mono=fonts.families.get(&egui::FontFamily::Monospace).cloned().unwrap_or_default();let prop=fonts.families.entry(egui::FontFamily::Proportional).or_default();mono.extend(prop.iter().cloned());mono.dedup();*prop=mono;}
         // Fallbacks for other scripts go last, so the theme's font is used wherever it can be.
         self.ui_font_path = ui_font.clone();
         for (i, (path, index)) in self.glyphs.extras.iter().enumerate() {
@@ -1150,13 +1294,16 @@ impl TonApp {
             }
         }
         let mut bold_list = fonts.families.get(&egui::FontFamily::Proportional).cloned().unwrap_or_default();
-        if has_bold {
+        if (has_bold || bundled_ui) && !expressive_mono {
             bold_list.insert(0, "theme-bold".into());
         }
         fonts.families.insert(egui::FontFamily::Name("bold".into()), bold_list);
         ctx.set_fonts(fonts);
         self.lyrics_epoch = self.lyrics_epoch.wrapping_add(1);
+        self.set_palette_visuals(ctx);
+    }
 
+    fn set_palette_visuals(&self,ctx:&egui::Context) {
         let p = &self.pal;
         let mut v = egui::Visuals::dark();
         v.panel_fill = p.get("main");
@@ -1586,6 +1733,7 @@ impl TonApp {
             self.less_motion_at = Instant::now();
             self.less_motion = system_wants_less_motion();
         }
+        self.receive_shared_links(ctx);
         self.poll_updates(ctx);
         while let Ok(e) = self.bridge.rx.try_recv() {
             self.see_text(&e);
@@ -1613,6 +1761,7 @@ impl TonApp {
                     self.cache_dirty = true;
                 }
                 Evt::State(s) => {
+                    self.observe_shared_play(&s);
                     if !self.live_state {
                         self.live_state = true;
                         trace("player ready");
@@ -1699,6 +1848,7 @@ impl TonApp {
                     }
                     self.script_status = Some(r);
                 }
+                Evt::SharedPlay(ticket,outcome) => self.shared_play_result(ctx,ticket,outcome),
                 Evt::Notice(n) => self.notify(n),
                 Evt::Broken(r) => {
                     if r.is_some() {self.presence.sync(&self.settings.discord,None);}
@@ -1773,6 +1923,8 @@ impl TonApp {
                 }
             }
         }
+        // A matching live-state event already in the queue wins over the timeout.
+        self.pump_shared_links(ctx);
         self.images.pump(ctx);
         // Word moments that came back: put them on the lines when the song still plays.
         while let Ok((id, w)) = self.word_back.try_recv() {
@@ -1833,6 +1985,7 @@ impl TonApp {
                 self.apply_theme(ctx);
             }
         }
+        self.update_album_dynamic(ctx);
         // Extensions: a change to Spicetify's config or to a file in either Extensions folder is
         // read again within a second, so a row and the buttons that belong to an extension follow
         // at once. This also covers a change made in Spotify's Marketplace or by the CLI, not only
@@ -2058,8 +2211,10 @@ impl TonApp {
     }
 
     fn cov(&mut self, p: &egui::Painter, rect: Rect, url: &str, radius: f32, round: bool) -> Option<Color32> {
+        if self.expressive_cover(p,rect,url){return url.split('|').next().and_then(|u|self.images.get(u)).map(|(_,c)|c)}
         let ph = self.c("card");
         let fg = self.c("subtext");
+        let radius=if self.catalog_family()=="Blossom" && !round {rect.width().min(rect.height())*0.075} else {radius};
         cover(p, &mut self.images, rect, url, radius, round, ph, fg)
     }
 
@@ -2067,14 +2222,24 @@ impl TonApp {
         self.pal.get(k)
     }
 
+    fn catalog_family(&self) -> &str { crate::themes::catalog::selected(&self.settings.builtin).map(|e|e.name).unwrap_or("") }
+    fn theme_role(&self, key:&str, fallback:&str) -> Color32 { self.pal.colors.get(key).copied().unwrap_or_else(||self.c(fallback)) }
+    fn broad_transport_type(&self) -> bool { self.port_sienna() || self.catalog_family()=="SharkBlue" }
+    fn port_sky(&self) -> bool { self.render_profile() == crate::themes::marketplace::STARRY }
+    fn port_sienna(&self) -> bool { self.render_profile() == crate::themes::marketplace::SIENNA }
     fn panel_fill(&mut self) -> Color32 {
+        // A person's explicit --spice-main wins even on transparent StarryNight panes.
+        if self.port_sky() && !self.css_info.colors.contains_key("main") && !self.script_colors.contains_key("main") {
+            return Color32::TRANSPARENT;
+        }
         // With the cover glow on, panels are slightly see-through like the person's
         // TOVIE://PRISM "glass" mode; otherwise solid --spice-main.
+        if self.expressive_kind().is_some() {return self.c("main")}
         if self.settings.cover_glow && self.glow_color().is_some() { with_alpha(self.c("main"), 0.86) } else { self.c("main") }
     }
 
     fn glow_color(&mut self) -> Option<Color32> {
-        if !self.settings.cover_glow || self.state.ad || self.state.img.is_empty() {
+        if self.expressive_kind().is_some() || !self.settings.cover_glow || self.state.ad || self.state.img.is_empty() {
             return None;
         }
         let url = self.state.img.clone();
@@ -2384,6 +2549,7 @@ impl TonApp {
 
     // ------------------------------------------------------------ right panel
     fn right_panel(&mut self, ui: &mut Ui) {
+        self.flow_side_gradient(ui);
         // Drag the left edge to resize (like Spotify's LayoutResizer).
         let edge = ui.max_rect();
         let handle = Rect::from_min_max(pos2(edge.left() - PANEL_GAP, edge.top()), pos2(edge.left() + 2.0, edge.bottom()));
@@ -2394,7 +2560,7 @@ impl TonApp {
         if h.drag_stopped() {
             self.save_settings();
         }
-        ui.set_clip_rect(edge.expand2(vec2(PANEL_GAP, 0.0)).intersect(ui.clip_rect().expand2(vec2(PANEL_GAP, 0.0))));
+        if self.drastic_skin()==Some(crate::themes::drastic::Skin::Flow) {ui.shrink_clip_rect(edge);ui.set_max_width(edge.width());} else {ui.set_clip_rect(edge.expand2(vec2(PANEL_GAP, 0.0)).intersect(ui.clip_rect().expand2(vec2(PANEL_GAP, 0.0))));}
         let text = self.c("text");
         let sub = self.c("subtext");
         let card = with_alpha(self.c("main-elevated"), 0.85);
@@ -2417,18 +2583,20 @@ impl TonApp {
                 self.queue_list(ui, w);
                 return;
             }
-            ui.horizontal(|ui| {
+            if !self.left_jacket() { ui.horizontal(|ui| {
                 ui.add_space(16.0);
-                let (r, _) = ui.allocate_exact_size(Vec2::splat(w), Sense::hover());
+                let (r, _) = ui.allocate_exact_size(Vec2::splat(w.max(40.)), Sense::hover());
                 let p = ui.painter().clone();
                 if self.state.ad {
                     p.rect_filled(r, 8.0, self.c("card"));
                     p.text(r.center(), Align2::CENTER_CENTER, "Advertisement", bold(22.0), sub);
                 } else {
                     let url = if self.state.big.is_empty() { self.state.img.clone() } else { self.state.big.clone() };
-                    self.cov(&p, r, &url, 8.0, false);
+                    if self.drastic_skin()==Some(crate::themes::drastic::Skin::Turntable) && self.have_state {
+                        self.vinyl_slot(ui,r,&url);
+                    } else {self.cov(&p, r, &url, 8.0, false);}
                 }
-            });
+            }); }
             ui.add_space(12.0);
             ui.horizontal(|ui| {
                 ui.add_space(16.0);
@@ -2688,8 +2856,8 @@ impl TonApp {
 
     fn queue_list(&mut self, ui: &mut Ui, w: f32) {
         let sub = self.c("subtext");
-        // Spotify's queue panel has two tabs: what's next, and what played before.
-        ui.horizontal(|ui| {
+        // The narrow Flow queue must leave every navigation target reachable.
+        if self.drastic_skin() == Some(crate::themes::drastic::Skin::Flow) {let _ = self.flow_queue_tabs(ui);} else { ui.horizontal(|ui| {
             ui.add_space(16.0);
             ui.spacing_mut().item_spacing.x = 8.0;
             let el = self.c("main-elevated");
@@ -2704,7 +2872,7 @@ impl TonApp {
             if chip(ui, "Now playing view", false, el, tx, tx).clicked() {
                 self.right_mode = RightMode::NowPlaying;
             }
-        });
+        }); }
         ui.add_space(12.0);
         if self.recent_tab {
             self.recent_list(ui, w);
@@ -2764,7 +2932,8 @@ impl TonApp {
         let row = ui.horizontal(|ui| {
             ui.spacing_mut().item_spacing.x = 0.0;
             ui.add_space(16.0);
-            let row_w = (w - 16.0 - BTN).max(120.0);
+            let rank_w=self.extra_queue_rank(ui,idx);
+            let row_w = (w - 16.0 - BTN - rank_w).max(120.0);
             let resp = self.mini_track_row(ui, t, row_w);
             if resp.drag_started() {
                 ui.data_mut(|d| d.insert_temp(drag_id, QueueDrag { from: idx, uri: t.uri.clone() }));
@@ -2986,6 +3155,111 @@ fn switch(ui: &mut Ui, is_on: bool, enabled: bool, accent: Color32, sub: Color32
     next
 }
 
+impl TonApp {
+    /// Paint only the native workspace; no engine startup, file watcher or profile access.
+    fn workspace_panels(&mut self, ui: &mut Ui) -> (f32, bool) {
+        let ctx = ui.ctx().clone();
+        let full = ui.max_rect();
+        let root_bg = self.c("sidebar");
+        ui.painter().rect_filled(full, 0.0, root_bg);
+        // Cover glow: a soft wash of the cover's colour behind the panels.
+        if self.port_sky() {
+            let motion=!self.settings.still_sky && !self.less_motion && !ctx.input(|i|i.viewport().minimized.unwrap_or(false));
+            let sky_top = self.pal.colors.get("sidebar-alt").copied().unwrap_or_else(||self.c("main"));
+            let star_colors = ["star","star-glow","shooting-star"].map(|k|self.pal.colors.get(k).copied().unwrap_or(Color32::WHITE));
+            crate::themes::marketplace::sky(ui.painter(), full, sky_top, root_bg, star_colors, ctx.input(|i| i.time) as f32, motion);
+            if motion { ctx.request_repaint_after(Duration::from_millis(50)); }
+        } else if !self.port_sienna() && let Some(g) = self.glow_color() {
+            let p = ui.painter();
+            for (i, (cx, cy, rad, a)) in [(0.35, 0.45, 0.6, 0.34), (0.7, 0.3, 0.5, 0.26), (0.5, 0.85, 0.55, 0.2)].iter().enumerate() {
+                let c = pos2(full.left() + full.width() * cx, full.top() + full.height() * cy);
+                let r = full.width().max(full.height()) * rad;
+                let mut mesh = egui::Mesh::default();
+                mesh.colored_vertex(c, with_alpha(mix(g, root_bg, i as f32 * 0.15), *a));
+                let n = 48;
+                for k in 0..=n {
+                    let ang = k as f32 / n as f32 * std::f32::consts::TAU;
+                    mesh.colored_vertex(c + vec2(ang.cos(), ang.sin()) * r, with_alpha(g, 0.0));
+                }
+                for k in 1..=n as u32 {
+                    mesh.add_triangle(0, k, k + 1);
+                }
+                p.add(egui::Shape::mesh(mesh));
+            }
+        }
+
+        self.external_backdrop(ui,full);
+        // The theme decides the shape of the window: how round the panels are and how far apart.
+        let sh = self.shape();
+        let gap = sh.gap;
+        let panel_frame = Frame::new().fill(self.panel_fill()).corner_radius(CornerRadius::same(sh.radius));
+        let half = (gap / 2.0) as i8;
+        let title_fill = self.c("main");
+        egui::Panel::top("titlebar").exact_size(TITLE_HEIGHT).frame(Frame::NONE.fill(title_fill)).show(ui, |ui| self.title_bar(ui));
+        egui::Panel::top("nav").exact_size(NAV_HEIGHT).frame(Frame::NONE.fill(if self.port_sienna() {self.c("main-elevated")} else if self.catalog_family()=="Matte" {self.theme_role("topbar","main-elevated")} else {Color32::TRANSPARENT})).show(ui, |ui| { if self.catalog_family()=="Matte" {let r=ui.max_rect();ui.painter().line_segment([r.left_bottom(),r.right_bottom()],Stroke::new(2.,self.theme_role("topbar-border","border-inactive")));} self.top_bar(ui); self.expressive_frame(ui,"Nav"); });
+        // Full App Display takes the player bar away: the view has its own controls, and the close
+        // button or Escape brings the bar back.
+        let full_open = fullscreen::view_open(self.fullscreen_open, fullscreen::extension_on(&self.setup));
+        let sky_dock = !full_open && !self.settings.sky_full_controls && crate::themes::marketplace::docked(self.render_profile(), full.width(), full.height());
+        let vertical=(self.drastic_skin()==Some(crate::themes::drastic::Skin::Flow) && !full_open && !self.state.ad).then(||crate::themes::drastic::flow_width(full.size())).flatten();
+        let regular_bar=vertical.is_none() || ctx.data(|d| d.get_temp::<bool>(egui::Id::unique("flow-more")).unwrap_or(false));
+        if !full_open && !sky_dock && regular_bar {
+            let bar_height=match self.catalog_family() {"SharkBlue"|"Matte"=>90.,_=>NOW_PLAYING_BAR_HEIGHT};
+            let bar_height=self.external_height().unwrap_or(bar_height);
+            egui::Panel::bottom("bar").exact_size(bar_height + gap).frame(Frame::NONE.inner_margin(Margin { left: half, right: half, top: 0, bottom: half })).show(ui, |ui| {
+                if self.mcloud_on() && !self.state.ad && !self.settings.mcloud_full_controls {let side=if self.settings.show_left {ui.ctx().data(|d| d.get_temp::<f32>(egui::Id::unique("mcloud-library-width"))).unwrap_or(panel_sizes(full.width(),self.settings.show_npv,self.settings.right_w).0)} else {72.+gap};self.mcloud_player(ui,side);}else if !self.external_player(ui){self.player_bar(ui);} self.expressive_frame(ui,"Playing");
+            });
+        }
+        let side_frame = if self.catalog_family()=="Matte" {panel_frame.stroke(Stroke::new(2.,self.theme_role("sidebar-border","border-inactive")))} else {panel_frame};
+        let side_frame = side_frame.outer_margin(Margin { left: gap as i8, right: half, top: 0, bottom: half });
+        if let Some(w)=vertical { egui::Panel::right("flow-vertical-player").exact_size(w).frame(Frame::NONE).show(ui,|ui|self.flow_player(ui)); }
+        let remaining=full.width()-vertical.unwrap_or(0.);
+        let (left_cap, mut right_w) = panel_sizes(remaining, self.settings.show_npv || sky_dock, if sky_dock && !self.settings.show_npv { 420.0 } else { self.settings.right_w });
+        let flow_compact = self.drastic_skin()==Some(crate::themes::drastic::Skin::Flow) && self.settings.show_npv && remaining<1000.;
+        if flow_compact {right_w=Some((remaining*0.32).clamp(245.,305.));}
+        if self.settings.show_left && !flow_compact {
+            let lib=egui::Panel::left("library").resizable(true).default_size(left_cap).size_range(280.0..=left_cap).frame(side_frame).show(ui, |ui| { self.marketplace_library_surface(ui); self.external_panel(ui,"Media Library",|a,u|a.library_panel(u));self.expressive_frame(ui,"Library"); });
+            if self.mcloud_on() {ui.ctx().data_mut(|d|d.insert_temp(egui::Id::unique("mcloud-library-width"),lib.response.rect.width()));}
+        } else {
+            egui::Panel::left("library-mini").exact_size(72.0 + gap).frame(side_frame).show(ui, |ui| {
+                ui.add_space(12.0);
+                ui.vertical_centered(|ui| {
+                    if icon_button(ui, Icon::Library, 40.0, 0.55, self.c("subtext"), self.c("text"), true).on_hover_text("Expand Your Library").clicked() {
+                        self.settings.show_left = true;
+                        if flow_compact { self.settings.show_npv=false; }
+                        self.save_settings();
+                    }
+                    let items: Vec<Card> = self.library.iter().take(12).cloned().collect();
+                    for c in items {
+                        let (r, resp) = ui.allocate_exact_size(Vec2::splat(56.0), Sense::click());
+                        self.cov(&ui.painter().clone(), r.shrink(4.0), &c.img, 4.0, c.kind == "artist");
+                        if resp.on_hover_text(&c.name).clicked() {
+                            self.go(Route::Open(c.uri.clone()));
+                        }
+                    }
+                });
+            });
+        }
+        if let Some(rw) = right_w {
+            let rf = panel_frame.outer_margin(Margin { left: half, right: gap as i8, top: 0, bottom: half });
+            let rr = egui::Panel::right("npv").exact_size(rw + (gap * 1.5)).frame(rf).show(ui, |ui| {
+                if sky_dock { self.starry_transport(ui); }
+                if self.settings.show_npv { self.external_panel(ui,"Play Queue / Now Playing",|a,u|a.right_panel(u)); self.expressive_frame(ui,"Sidebar"); }
+            });
+            let _ = rr;
+        }
+        let cf = panel_frame.outer_margin(Margin { left: half, right: if right_w.is_some() { half } else { gap as i8 }, top: 0, bottom: half });
+        egui::CentralPanel::default().frame(cf).show(ui, |ui| {
+            ui.shrink_clip_rect(ui.max_rect());
+            self.external_panel(ui,"Media Browser",|a,u|a.main_view(u));self.expressive_frame(ui,"Main");
+        });
+        self.expressive_overlay(&ctx);
+        self.extra_stage_overlay(&ctx);
+
+        (gap, full_open)
+    }
+}
+
 impl eframe::App for TonApp {
     fn ui(&mut self, ui: &mut Ui, _frame: &mut eframe::Frame) {
         let ctx = ui.ctx().clone();
@@ -3028,82 +3302,7 @@ impl eframe::App for TonApp {
             ui.painter().rect_filled(full, 0.0, self.c("main"));
             self.lyrics_window_body(ui);
         } else {
-        let root_bg = self.c("sidebar");
-        ui.painter().rect_filled(full, 0.0, root_bg);
-        // Cover glow: a soft wash of the cover's colour behind the panels.
-        if let Some(g) = self.glow_color() {
-            let p = ui.painter();
-            for (i, (cx, cy, rad, a)) in [(0.35, 0.45, 0.6, 0.34), (0.7, 0.3, 0.5, 0.26), (0.5, 0.85, 0.55, 0.2)].iter().enumerate() {
-                let c = pos2(full.left() + full.width() * cx, full.top() + full.height() * cy);
-                let r = full.width().max(full.height()) * rad;
-                let mut mesh = egui::Mesh::default();
-                mesh.colored_vertex(c, with_alpha(mix(g, root_bg, i as f32 * 0.15), *a));
-                let n = 48;
-                for k in 0..=n {
-                    let ang = k as f32 / n as f32 * std::f32::consts::TAU;
-                    mesh.colored_vertex(c + vec2(ang.cos(), ang.sin()) * r, with_alpha(g, 0.0));
-                }
-                for k in 1..=n as u32 {
-                    mesh.add_triangle(0, k, k + 1);
-                }
-                p.add(egui::Shape::mesh(mesh));
-            }
-        }
-
-        // The theme decides the shape of the window: how round the panels are and how far apart.
-        let sh = self.shape();
-        let gap = sh.gap;
-        let panel_frame = Frame::new().fill(self.panel_fill()).corner_radius(CornerRadius::same(sh.radius));
-        let half = (gap / 2.0) as i8;
-        let title_fill = self.c("main");
-        egui::Panel::top("titlebar").exact_size(TITLE_HEIGHT).frame(Frame::NONE.fill(title_fill)).show(ui, |ui| self.title_bar(ui));
-        egui::Panel::top("nav").exact_size(NAV_HEIGHT).frame(Frame::NONE).show(ui, |ui| self.top_bar(ui));
-        // Full App Display takes the player bar away: the view has its own controls, and the close
-        // button or Escape brings the bar back.
-        let full_open = fullscreen::view_open(self.fullscreen_open, fullscreen::extension_on(&self.setup));
-        if !full_open {
-            egui::Panel::bottom("bar").exact_size(NOW_PLAYING_BAR_HEIGHT + gap).frame(Frame::NONE.inner_margin(Margin { left: half, right: half, top: 0, bottom: half })).show(ui, |ui| {
-                if !self.state.ad {
-                    self.player_bar(ui);
-                } else {
-                    self.player_bar(ui);
-                }
-            });
-        }
-        let side_frame = panel_frame.outer_margin(Margin { left: gap as i8, right: half, top: 0, bottom: half });
-        let (left_cap, right_w) = panel_sizes(full.width(), self.settings.show_npv, self.settings.right_w);
-        if self.settings.show_left {
-            egui::Panel::left("library").resizable(true).default_size(left_cap).size_range(280.0..=left_cap).frame(side_frame).show(ui, |ui| self.library_panel(ui));
-        } else {
-            egui::Panel::left("library-mini").exact_size(72.0 + gap).frame(side_frame).show(ui, |ui| {
-                ui.add_space(12.0);
-                ui.vertical_centered(|ui| {
-                    if icon_button(ui, Icon::Library, 40.0, 0.55, self.c("subtext"), self.c("text"), true).on_hover_text("Expand Your Library").clicked() {
-                        self.settings.show_left = true;
-                        self.save_settings();
-                    }
-                    let items: Vec<Card> = self.library.iter().take(12).cloned().collect();
-                    for c in items {
-                        let (r, resp) = ui.allocate_exact_size(Vec2::splat(56.0), Sense::click());
-                        self.cov(&ui.painter().clone(), r.shrink(4.0), &c.img, 4.0, c.kind == "artist");
-                        if resp.on_hover_text(&c.name).clicked() {
-                            self.go(Route::Open(c.uri.clone()));
-                        }
-                    }
-                });
-            });
-        }
-        if let Some(rw) = right_w {
-            let rf = panel_frame.outer_margin(Margin { left: half, right: gap as i8, top: 0, bottom: half });
-            let rr = egui::Panel::right("npv").exact_size(rw + (gap * 1.5)).frame(rf).show(ui, |ui| self.right_panel(ui));
-            let _ = rr;
-        }
-        let cf = panel_frame.outer_margin(Margin { left: half, right: if right_w.is_some() { half } else { gap as i8 }, top: 0, bottom: half });
-        egui::CentralPanel::default().frame(cf).show(ui, |ui| {
-            ui.shrink_clip_rect(ui.max_rect());
-            self.main_view(ui);
-        });
-
+        let (gap, full_open) = self.workspace_panels(ui);
         self.resize_grips(&ctx, full);
         self.playlist_dialog(&ctx);
         self.dup_dialog(&ctx);
@@ -3244,6 +3443,8 @@ impl eframe::App for TonApp {
 
 impl Drop for TonApp {
     fn drop(&mut self) {
+        // A headless test must never manipulate the person’s real Spotify window or saved settings.
+        #[cfg(test)] if self.offline_fixture { return; }
         if let Some(p) = &self.frame_probe {
             p.finish();
         }
@@ -3284,6 +3485,73 @@ impl TonApp {
         crate::logger::info(if on { "mini player: opened" } else { "mini player: closed" });
     }
 
+    fn mini_action(&mut self, st: &crate::bridge::PlayerState, act: crate::mini::Action) {
+        match act {
+            crate::mini::Action::Toggle => self.control("toggle", json!(null)),
+            // An ad plays in full, and a button Spotify greys out stays grey.
+            crate::mini::Action::Next => {
+                if !st.ad && st.can_next {
+                    self.control("next", json!(null));
+                }
+            }
+            crate::mini::Action::Prev => {
+                if !st.ad && st.can_prev {
+                    self.control("prev", json!(null));
+                }
+            }
+            crate::mini::Action::Heart => {
+                if !st.ad {
+                    self.control("heart", json!(null));
+                }
+            }
+            crate::mini::Action::OpenAlbum => {
+                if !st.album.uri.is_empty() {
+                    self.go(Route::Open(st.album.uri.clone()));
+                }
+            }
+            crate::mini::Action::Seek(f) => {
+                if !st.ad && st.can_seek && st.dur > 0.0 {
+                    let ms = f * st.dur;
+                    self.state.pos = ms;
+                    self.state_at = Instant::now();
+                    self.control("seek", json!(ms as i64));
+                }
+            }
+        }
+    }
+
+    /// The desktop StarryNight grid puts transport above the right sidebar.
+    fn marketplace_library_surface(&self,ui:&Ui) {
+        if self.catalog_family()!="Sleek"{return}
+        let r=ui.max_rect();let a=self.c("sidebar");let b=self.c("player");
+        let mut mesh=egui::Mesh::default();
+        for (pt,col) in [(r.left_top(),mix(a,b,0.5)),(r.right_top(),a),(r.left_bottom(),b),(r.right_bottom(),mix(a,b,0.5))]{mesh.colored_vertex(pt,col);}
+        mesh.add_triangle(0,1,2);mesh.add_triangle(1,2,3);ui.painter().add(egui::Shape::mesh(mesh));
+    }
+    fn starry_transport(&mut self, ui: &mut Ui) {
+        let st = self.state.clone();
+        let pos = self.progress_ms();
+        let (r, _) = ui.allocate_exact_size(vec2(ui.available_width(), 144.0), Sense::hover());
+        let pal = self.pal.clone();
+        ui.scope_builder(UiBuilder::new().max_rect(r), |ui| {
+            let enabled = self.conn == Conn::Connected && self.have_state;
+            ui.add_enabled_ui(enabled, |ui| {
+                ui.set_min_size(r.size());
+                for act in crate::mini::themed_body(ui, &st, pos, &mut self.images, &pal, false) {
+                    self.mini_action(&st, act);
+                }
+            });
+        });
+        ui.horizontal_wrapped(|ui| {
+            let q = self.settings.show_npv && self.right_mode == RightMode::Queue;
+            if ui.selectable_label(q, "Queue").clicked() { self.settings.show_npv = !q; self.right_mode = RightMode::Queue; self.save_settings(); }
+            let n = self.settings.show_npv && self.right_mode == RightMode::NowPlaying;
+            if ui.selectable_label(n, "Now playing").clicked() { self.settings.show_npv = !n; self.right_mode = RightMode::NowPlaying; self.save_settings(); }
+            if ui.small_button("Full controls").on_hover_text("Switch to the full-width Tonebox transport").clicked() { self.settings.sky_full_controls = true; self.save_settings(); }
+        });
+        ui.separator();
+    }
+
     /// The small window that stays on top of other windows: cover, song, a progress line and the
     /// three buttons. It comes back where it stood, like the lyrics window.
     fn mini_window(&mut self, ctx: &egui::Context) {
@@ -3313,38 +3581,7 @@ impl TonApp {
                 let pos = app.progress_ms();
                 let pal = app.pal.clone();
                 for act in crate::mini::body(ui, &st, pos, &mut app.images, &pal) {
-                    match act {
-                        crate::mini::Action::Toggle => app.control("toggle", json!(null)),
-                        // An ad plays in full, and a button Spotify greys out stays grey.
-                        crate::mini::Action::Next => {
-                            if !st.ad && st.can_next {
-                                app.control("next", json!(null));
-                            }
-                        }
-                        crate::mini::Action::Prev => {
-                            if !st.ad && st.can_prev {
-                                app.control("prev", json!(null));
-                            }
-                        }
-                        crate::mini::Action::Heart => {
-                            if !st.ad {
-                                app.control("heart", json!(null));
-                            }
-                        }
-                        crate::mini::Action::OpenAlbum => {
-                            if !st.album.uri.is_empty() {
-                                app.go(Route::Open(st.album.uri.clone()));
-                            }
-                        }
-                        crate::mini::Action::Seek(f) => {
-                            if !st.ad && st.can_seek && st.dur > 0.0 {
-                                let ms = f * st.dur;
-                                app.state.pos = ms;
-                                app.state_at = Instant::now();
-                                app.control("seek", json!(ms as i64));
-                            }
-                        }
-                    }
+                    app.mini_action(&st, act);
                 }
             });
             if ctx.input(|i| i.viewport().close_requested()) {
@@ -3597,9 +3834,12 @@ impl TonApp {
         let (word_out, _word_in) = std::sync::mpsc::channel();
         let (_word_tx, word_back) = std::sync::mpsc::channel();
         TonApp {
+            offline_fixture: true,
+            shared_receiver:None,shared_pending:None,
             presence: Default::default(),
             pal: Palette::default_dark(),
             theme_stamp: None,
+            album_sample: None,
             theme_checked: Instant::now(),
             setup: SpicetifySetup {
                 found: false,
@@ -3949,5 +4189,96 @@ mod tests {
         toggle.rollback(&mut library);
         assert!(!library.iter().any(|c| c.uri == own.uri));
         assert_eq!(library.len(), 1);
+    }
+}
+#[cfg(test)]
+mod shared_play_tests {
+    use super::*;
+    use crate::shared_link::{Outcome, Pending, Track};
+    const ID: &str = "0123456789abcdefghijAB";
+    fn track() -> Track {
+        Track::from_id(ID).unwrap()
+    }
+    #[test]
+    fn dispatch_plays_once_and_only_matching_live_playback_completes() {
+        let ctx = egui::Context::default();
+        let mut app = TonApp::test_app(&ctx);
+        let (tx, rx) = std::sync::mpsc::channel();
+        app.bridge.tx = tx;
+        app.conn = Conn::Connected;
+        app.engine_ready = true;
+        app.shared_pending = Some(Pending::new(track()));
+        app.pump_shared_links(&ctx);
+        app.pump_shared_links(&ctx);
+        let Cmd::SharedPlay(t, _, ticket) = rx.try_recv().unwrap() else {
+            panic!("not a play")
+        };
+        assert_eq!(t, track());
+        assert!(rx.try_recv().is_err());
+        app.shared_play_result(&ctx, ticket.clone(), Outcome::Accepted);
+        assert!(app.shared_pending.is_some());
+        let mut s = PlayerState::default();
+        s.playing = true;
+        s.uri = "spotify:track:1123456789abcdefghijAB".into();
+        app.observe_shared_play(&s);
+        assert!(app.shared_pending.is_some());
+        s.uri = track().spotify_uri();
+        s.buffering = true;
+        app.observe_shared_play(&s);
+        assert!(app.shared_pending.is_some());
+        s.buffering = false;
+        app.observe_shared_play(&s);
+        assert!(app.shared_pending.is_none());
+        assert!(!ticket.current());
+    }
+    #[test]
+    fn second_same_track_cancels_old_ticket_and_ignores_old_rejections() {
+        let ctx = egui::Context::default();
+        let mut app = TonApp::test_app(&ctx);
+        let mut p = Pending::new(track());
+        p.sent = true;
+        let old = p.ticket.clone();
+        app.shared_pending = Some(p);
+        let mut newer = Pending::new(track());
+        newer.sent = true;
+        let ticket = newer.ticket.clone();
+        app.shared_pending = Some(newer);
+        assert!(!old.current());
+        assert!(ticket.current());
+        app.shared_play_result(&ctx, old, Outcome::Unavailable);
+        assert!(app.shared_pending.is_some());
+        app.shared_play_result(&ctx, ticket, Outcome::Ad);
+        assert!(app.shared_pending.is_none());
+    }
+    #[test]
+    fn accepted_but_no_effect_or_engine_timeout_opens_only_the_exact_spotify_track() {
+        for dispatched in [false, true] {
+            let ctx = egui::Context::default();
+            let mut app = TonApp::test_app(&ctx);
+            let mut p = Pending::new(track());
+            p.until = Instant::now() - Duration::from_secs(1);
+            p.sent = dispatched;
+            let ticket = p.ticket.clone();
+            app.shared_pending = Some(p);
+            let out = ctx.run_ui(egui::RawInput::default(), |_| app.pump_shared_links(&ctx));
+            let urls: Vec<_> = out
+                .platform_output
+                .commands
+                .iter()
+                .filter_map(|cmd| {
+                    if let egui::OutputCommand::OpenUrl(u) = cmd {
+                        Some(u.url.as_str())
+                    } else {
+                        None
+                    }
+                })
+                .collect();
+            assert_eq!(
+                urls,
+                vec!["https://open.spotify.com/track/0123456789abcdefghijAB"]
+            );
+            assert!(!ticket.current());
+            assert!(app.shared_pending.is_none());
+        }
     }
 }

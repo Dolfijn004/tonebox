@@ -335,3 +335,6 @@ Tonebox.addButton("Liked Songs stats", async () => {
    - **JavaScript:** the status should say "Running: N menu item(s), M button(s)", and the output
      panel should be free of red lines.
 3. Ask them to try every menu item and button once.
+
+## Marketplace themes and native ports
+A Marketplace package is not arbitrary web content: incoming third-party JavaScript, CSS URLs or HTML are not executed in the native window. Use the supported visual roles and reviewed Rust component ports in [the compatibility catalog](themes/marketplace/CATALOG.md). Keep personal custom.css/JS opt-ins separate. Preserve original author, pinned revision and licence for each port; only describe coverage proven by a native fixture.

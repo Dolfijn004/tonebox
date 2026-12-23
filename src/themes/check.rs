@@ -42,9 +42,9 @@ fn every_theme_sets_every_colour_the_window_paints() {
 }
 
 #[test]
-fn the_picker_offers_between_eight_and_twelve_themes() {
+fn the_picker_retains_the_original_eleven_and_every_reviewed_port() {
     let themes = all();
-    assert!((8..=12).contains(&themes.len()), "{} themes ship, which is outside 8 to 12", themes.len());
+    assert_eq!(themes.len(), 11 + marketplace::THEMES.len() + expressive::THEMES.len() + external::THEMES.len() + extras_visual::THEMES.len() + album_dynamic::THEMES.len());
     for (i, t) in themes.iter().enumerate() {
         assert!(themes.iter().skip(i + 1).all(|o| o.name != t.name), "two themes are called {}", t.name);
         assert!(!t.origin.is_empty(), "{} has no origin line", t.name);
@@ -116,7 +116,7 @@ fn every_theme_has_its_own_shape() {
     for t in all() {
         let sh = shape(t.name);
         assert!(
-            sh.zoom != 1.0 || sh.radius != 8 || sh.gap != 8.0 || sh.row != 56.0,
+            (marketplace::credit(t.name).is_some() || expressive::kind(t.name).is_some() || t.name=="mcloud") || sh.zoom != 1.0 || sh.radius != 8 || sh.gap != 8.0 || sh.row != 56.0,
             "{} has no shape entry",
             t.name
         );

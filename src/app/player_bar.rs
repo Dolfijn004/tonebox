@@ -44,6 +44,16 @@ impl TonApp {
     // ------------------------------------------------------------- player bar
     pub(super) fn player_bar(&mut self, ui: &mut Ui) {
         let rect = ui.max_rect();
+        let sienna = self.broad_transport_type();
+        let family=self.catalog_family();
+        let top=rect.top();
+        match family {
+            "SharkBlue"=> { ui.painter().rect_filled(rect.shrink(4.),8,self.c("player")); }
+            "Matte"=> { ui.painter().rect_filled(rect,0,self.c("player"));ui.painter().line_segment([rect.left_top(),rect.right_top()],Stroke::new(2.,self.theme_role("player-border","border-inactive"))); }
+            "Onepunch"=> { ui.painter().rect_filled(rect,CornerRadius {nw:15,ne:15,sw:0,se:0},self.theme_role("sec-player","player")); }
+            _=>{}
+        }
+        let top_seek=family=="Dreary";
         let text = self.c("text");
         let sub = self.c("subtext");
         // The two small lines sit at the bottom edge, where a theme zoom of 0.9 drew 12 pt as 10.8
@@ -55,19 +65,20 @@ impl TonApp {
         let left_w = (rect.width() * 0.3).min(380.0);
         // Left: cover, title, artists, like.
         let left = Rect::from_min_size(rect.min + vec2(8.0, 0.0), vec2(left_w, rect.height()));
+        let hide_cover=self.expressive_kind()==Some(crate::themes::expressive::Kind::Text);
         let img = Rect::from_min_size(pos2(left.left(), left.center().y - 28.0), Vec2::splat(56.0));
         let p = ui.painter().clone();
         if self.have_state {
             if st.ad {
                 p.rect_filled(img, 4.0, self.c("card"));
                 p.text(img.center(), Align2::CENTER_CENTER, "AD", bold(13.0), sub);
-            } else {
-                self.cov(&p, img, &st.img, 4.0, false);
+            } else if !hide_cover {
+                if self.drastic_skin()==Some(crate::themes::drastic::Skin::Turntable) {self.vinyl_slot(ui,img,&st.img);} else {self.cov(&p, img, &st.img, 4.0, false);}
             }
-            let tx = img.right() + 14.0;
+            let tx = if hide_cover {left.left()+14.0}else{img.right()+14.0};
             let tw = left.right() - tx - 44.0;
             let title = if st.ad { "Advertisement".to_string() } else { st.name.clone() };
-            let tr = text_clip(&p, pos2(tx, left.center().y - 1.0), Align2::LEFT_BOTTOM, &title, regular(14.0), text, tw);
+            let tr = text_clip(&p, pos2(tx, left.center().y - 1.0), Align2::LEFT_BOTTOM, &title, regular(if sienna {20.0} else {14.0}), text, tw);
             // The cover and the title can be dragged onto a playlist, as in Spotify.
             let playing = Track::playing(&st);
             // The whole song block (cover, title, artists, like, empty space) shares one song menu.
@@ -90,7 +101,7 @@ impl TonApp {
                 self.go(Route::Open(st.album.uri.clone()));
             }
             let line = if st.ad { "Spotify ad – plays in full".to_string() } else { artists_line(&st) };
-            let ar = text_clip(&p, pos2(tx, pixel_y(left.center().y + 3.0, ppp)), Align2::LEFT_TOP, &line, mono(crisp_size(13.0, ppp)), faint, tw);
+            let ar = text_clip(&p, pos2(tx, pixel_y(left.center().y + 3.0, ppp)), Align2::LEFT_TOP, &line, if sienna { regular(15.) } else { mono(crisp_size(13.0, ppp)) }, faint, tw);
             if let Some(a) = st.artists.iter().find(|a| !a.uri.is_empty()) {
                 let r = ui.interact(ar, ui.scope_id().with("np-artist"), Sense::click());
                 if r.on_hover_cursor(egui::CursorIcon::PointingHand).clicked() && !st.ad {
@@ -151,8 +162,8 @@ impl TonApp {
             ui.spacing_mut().item_spacing.x = 0.0;
             let (pr, presp) = ui.allocate_exact_size(Vec2::splat(32.0), if enabled { Sense::click() } else { Sense::hover() });
             let fill = if presp.hovered() { mix(text, Color32::WHITE, 0.3) } else { text };
-            ui.painter().circle_filled(pr.center(), if presp.hovered() { 16.5 } else { 16.0 }, if enabled { fill } else { with_alpha(text, 0.4) });
-            icons::paint(ui.painter(), Rect::from_center_size(pr.center() + vec2(if st.playing { 0.0 } else { 1.0 }, 0.0), Vec2::splat(14.0)), if st.playing { Icon::Pause } else { Icon::Play }, on(text));
+            if !sienna { ui.painter().circle_filled(pr.center(), if presp.hovered() { 16.5 } else { 16.0 }, if enabled { fill } else { with_alpha(text, 0.4) }); }
+            icons::paint(ui.painter(), Rect::from_center_size(pr.center() + vec2(if st.playing { 0.0 } else { 1.0 }, 0.0), Vec2::splat(if sienna {28.0} else {14.0})), if st.playing { Icon::Pause } else { Icon::Play }, if sienna {if enabled {sub} else {with_alpha(sub,0.4)}} else {on(text)});
             if presp.on_hover_text(if st.playing { "Pause" } else { "Play" }).clicked() {
                 self.state.playing = !self.state.playing;
                 self.state.pos = self.progress_ms();
@@ -189,17 +200,19 @@ impl TonApp {
                 }
             }
         });
-        let prog_y = center.top() + 54.0;
+        let prog_y = if top_seek {top+4.0} else {center.top()+54.0};
         let pos = self.progress_ms();
         let shown = self.seek_drag.map(|f| f as f64 * st.dur).unwrap_or(pos);
         let p = ui.painter().clone();
-        p.text(pos2(center.left() + 36.0, pixel_y(prog_y, ppp)), Align2::RIGHT_CENTER, fmt_ms(shown), mono(crisp_size(13.0, ppp)), faint);
-        p.text(pos2(center.right() - 36.0, pixel_y(prog_y, ppp)), Align2::LEFT_CENTER, fmt_ms(st.dur), mono(crisp_size(13.0, ppp)), faint);
-        let bar_rect = Rect::from_center_size(pos2(center.center().x, prog_y), vec2(cw - 96.0, 16.0));
+        let ek=self.expressive_kind();let ziro=ek==Some(crate::themes::expressive::Kind::Ziro);
+        if !top_seek {p.text(pos2(if ziro {center.center().x-6.}else{center.left()+36.}, pixel_y(prog_y, ppp)), Align2::RIGHT_CENTER, fmt_ms(shown), if sienna {regular(15.)} else {mono(crisp_size(13.0, ppp))}, faint);
+        p.text(pos2(if ziro {center.center().x+6.}else{center.right()-36.}, pixel_y(prog_y, ppp)), Align2::LEFT_CENTER, fmt_ms(st.dur), if sienna {regular(15.)} else {mono(crisp_size(13.0, ppp))}, faint);
+        }
+        let bar_rect = if top_seek {Rect::from_center_size(pos2(rect.center().x,prog_y), vec2(rect.width(),8.0))}else{expressive::seek_rect(ek,Rect::from_center_size(pos2(center.center().x, prog_y), vec2(cw - 96.0, 16.0)), rect)};
         self.bar_width = bar_rect.width();
         ui.scope_builder(UiBuilder::new().max_rect(bar_rect), |ui| {
             let frac = if st.dur > 0.0 { (shown / st.dur) as f32 } else { 0.0 };
-            let (resp, f) = slider_bar(ui, bar_rect.width(), frac, with_alpha(sub, 0.3), text, self.c("accent"), text, enabled && st.can_seek && !st.ad);
+            let (resp,f)=if ek.is_some(){expressive::seek_widget(ui,bar_rect.width(),frac,with_alpha(sub,0.3),text,self.c("accent"),text,enabled && st.can_seek && !st.ad,ek)}else{crate::ui_kit::slider_bar_height(ui, bar_rect.width(), frac, with_alpha(sub, 0.3), if sienna {self.c("button")} else {text}, self.c("accent"), text, enabled && st.can_seek && !st.ad, if sienna {5.} else {4.})};
             if let Some(f) = f {
                 self.seek_drag = Some(f);
             }
@@ -351,7 +364,8 @@ impl TonApp {
             .fixed_pos(rect.min)
             .show(ctx, |ui| {
                 ui.set_min_size(rect.size());
-                actions = fullscreen::body(ui, rect, &self.state, pos, &mut self.images, &self.pal, tint, t);
+                let deck=(self.drastic_skin()==Some(crate::themes::drastic::Skin::Turntable)).then(|| if self.still_record(){0.0}else{crate::themes::drastic::record_phase(pos)});
+                actions = fullscreen::body(ui, rect, &self.state, pos, &mut self.images, &self.pal, tint, t,deck);
             });
         // The backdrop drifts, so the view keeps drawing while it is open. 25 frames a second is
         // smooth for a slow wash and costs far less than the screen's own rate.

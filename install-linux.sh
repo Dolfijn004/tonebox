@@ -57,10 +57,46 @@ refresh_menus() {
   command -v gtk-update-icon-cache >/dev/null 2>&1 && gtk-update-icon-cache -q -t "$DATA_DIR/icons/hicolor" >/dev/null 2>&1 || true
 }
 
+# BEGIN owned link-handler functions
+# Source from install-linux.sh. These functions only manage Tonebox's own URL association.
+tonebox_register_links() {
+  command -v xdg-mime >/dev/null 2>&1 || return 0
+  local handler
+  handler="$(xdg-mime query default x-scheme-handler/tonebox 2>/dev/null || true)"
+  if [ -z "$handler" ]; then
+    xdg-mime default tonebox.desktop x-scheme-handler/tonebox || warn "Your desktop could not set the Tonebox link handler."
+  elif [ "$handler" != tonebox.desktop ]; then
+    info "Keeping your existing tonebox: handler: $handler"
+  fi
+}
+tonebox_forget_link_default() {
+  # xdg-mime has no unset verb. Remove only our exact desktop ID for our scheme from
+  # per-user defaults/added associations; never change other schemes, system files or symlinks.
+  local f tmp config data
+  config="${XDG_CONFIG_HOME:-$HOME/.config}"
+  data="${XDG_DATA_HOME:-$HOME/.local/share}/applications"
+  for f in "$config/mimeapps.list" "$config"/*-mimeapps.list "$data/mimeapps.list" "$data"/*-mimeapps.list; do
+    [ -f "$f" ] && [ ! -L "$f" ] && grep -q '^x-scheme-handler/tonebox=.*tonebox\.desktop' "$f" || continue
+    tmp="$(mktemp "$(dirname "$f")/.tonebox-mime.XXXXXX")" || continue
+    if awk '
+      /^\[/ { managed=($0=="[Default Applications]" || $0=="[Added Associations]") }
+      managed && /^x-scheme-handler\/tonebox=/ {
+        v=substr($0,index($0,"=")+1); n=split(v,items,";"); kept=""; removed=0
+        for(i=1;i<=n;i++){if(items[i]=="tonebox.desktop")removed=1;else if(items[i]!="")kept=kept items[i] ";"}
+        if(removed){if(kept!="") print "x-scheme-handler/tonebox=" kept; next}
+      } { print }
+    ' "$f" > "$tmp" && chmod --reference="$f" "$tmp"; then
+      if cmp -s "$f" "$tmp"; then rm -f -- "$tmp"; else mv -f -- "$tmp" "$f"; fi
+    else rm -f -- "$tmp"; fi
+  done
+}
+# END owned link-handler functions
+
 # ------------------------------------------------------------------------------------- uninstall
 if [ "$ACTION" = uninstall ]; then
   bold "Removing Tonebox"
   pkill -x tonebox 2>/dev/null && info "Closed Tonebox." || true
+  tonebox_forget_link_default
   rm -f "$BIN_DIR/tonebox" "$APP_FILE" "$ICON_FILE"
   refresh_menus
   ok "Program, menu entry and icon removed."
@@ -145,7 +181,8 @@ Type=Application
 Name=Tonebox
 GenericName=Music player
 Comment=A light, fast music player that plays through Spotify's own app
-Exec=$BIN_DIR/tonebox
+Exec="$BIN_DIR/tonebox" %u
+MimeType=x-scheme-handler/tonebox;
 Icon=tonebox
 Terminal=false
 Categories=AudioVideo;Audio;Player;
@@ -153,6 +190,7 @@ Keywords=music;spotify;player;
 StartupWMClass=tonebox
 EOF
 refresh_menus
+tonebox_register_links
 ok "Program:    $BIN_DIR/tonebox"
 ok "Menu entry: $APP_FILE"
 case ":$PATH:" in *":$BIN_DIR:"*) ;; *) warn "$BIN_DIR isn't on your PATH; start Tonebox from your app menu, or add it." ;; esac

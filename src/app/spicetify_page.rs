@@ -592,7 +592,7 @@ impl TonApp {
             }
 
             // --- Tonebox's own themes: the picker at the top of this page.
-            section(ui, pad, "Tonebox themes", "Ten colour schemes that ship with Tonebox. Each keeps the mood of a Spicetify theme, rebuilt on Tonebox's own colours. Your choice is saved.", text, sub);
+            section(ui, pad, "Tonebox themes", "Native Marketplace ports and ToneBox palette interpretations. Original authors are credited below; custom CSS still applies on top.", text, sub);
             let builtin_now = self.settings.builtin.clone();
             for mood in [crate::themes::Mood::Dark, crate::themes::Mood::Light, crate::themes::Mood::Colourful] {
                 ui.horizontal(|ui| {
@@ -642,6 +642,49 @@ impl TonApp {
             });
             ui.add_space(24.0);
 
+            section(ui, pad, "Official Marketplace collection", "All 14 upstream families, 114 original colour palettes, plus Turntable’s CSS-defined default, available offline. A colour scheme is not an identical port of its original layout or scripts.", text, sub);
+            let mut choice=None;
+            Frame::NONE.inner_margin(Margin::symmetric(pad as i8, 6)).show(ui, |ui| {
+                let active=crate::themes::catalog::selected(&self.settings.builtin);
+                egui::ComboBox::from_id_salt("marketplace-family").selected_text(active.map(|e|e.name).unwrap_or("Choose a theme family")).show_ui(ui,|ui|{
+                    for e in crate::themes::catalog::all() {
+                        if ui.selectable_label(active.is_some_and(|a|a.name==e.name),format!("{} · {} schemes",e.name,e.schemes.len())).clicked(){choice=Some((e.name,e.schemes[0].0));}
+                    }
+                });
+                if let Some(e)=active {
+                    let stored=e.scheme(&self.settings.scheme).map(|s|s.0).unwrap_or("");
+                    egui::ComboBox::from_id_salt("marketplace-scheme").selected_text(stored).show_ui(ui,|ui|{
+                        for (name,_) in &e.schemes {if ui.selectable_label(stored==*name,*name).clicked(){choice=Some((e.name,*name));}}
+                    });
+                    ui.horizontal_wrapped(|ui|{ui.label(format!("{} · {} · {}",e.name,if e.name=="Turntable" {"upstream CSS-defined look"} else {"upstream colours"},e.authors));ui.hyperlink_to("Source & credits",crate::themes::marketplace::source_url(e.name));});
+                }
+            });
+            if let Some((key,scheme))=marketplace_browser::browse(ui){self.settings.builtin=key;if let Some(s)=scheme{self.settings.scheme=s;} self.settings.follow_spicetify=false;self.save_settings();self.apply_theme(ui.ctx());}
+            if let Some((family,scheme))=choice {
+                self.settings.builtin=crate::themes::catalog::key(family);self.settings.scheme=scheme.into();self.settings.follow_spicetify=false;
+                self.save_settings();self.apply_theme(ui.ctx());
+            }
+            if let Some((authors, dir)) = crate::themes::marketplace::credit(self.render_profile()) {
+                ui.horizontal_wrapped(|ui| {
+                    ui.add_space(pad);
+                    ui.label(format!("Native port · {authors} · MIT"));
+                    ui.hyperlink_to("Original theme", crate::themes::marketplace::source_url(dir));
+                });
+                if self.port_sky() {
+                    let mut wide = self.settings.sky_full_controls;
+                    if ui.checkbox(&mut wide, "Use full-width Tonebox transport instead of the right-hand player").changed() { self.settings.sky_full_controls = wide; self.save_settings(); }
+                    let mut still = self.settings.still_sky;
+                    if ui.checkbox(&mut still, "Static sky (disable twinkling and shooting stars)").changed() {
+                        self.settings.still_sky = still; self.save_settings();
+                    }
+                }
+            }
+
+            if self.mcloud_on(){ui.horizontal_wrapped(|ui|{ui.label("Native mcloud · bulutakbulutt · MIT");ui.hyperlink_to("Original source", "https://github.com/mcloudHQ/mcloud/tree/d4581b9f71d2e605998b273ea6a952ac1dc86650");});}
+            if let Some((authors,url))=crate::themes::expressive::credit(self.render_profile()){ui.horizontal_wrapped(|ui|{ui.label(format!("Native port · {authors} · MIT"));ui.hyperlink_to("Original source",url);});}
+            if let Some((authors,url))=crate::themes::external::credit(self.render_profile()).or_else(||crate::themes::extras_visual::credit(self.render_profile())) {ui.horizontal_wrapped(|ui|{ui.label(format!("Native adaptation · {authors} · MIT"));ui.hyperlink_to("Original source",url);});}
+            if self.settings.builtin==crate::themes::album_dynamic::NAME {ui.horizontal_wrapped(|ui|{ui.label("Album colours · khanhas, harbassan & Julien · MIT");ui.hyperlink_to("Original source","https://github.com/JulienMaille/dribbblish-dynamic-theme/tree/4aea01a2e49b261fb18a54c5d284d75a7baa1d19");});}
+            ui.collapsing("Open-source notices and font licence",|ui|{for (name,notice) in [("StarryNight — Delroy Prithvi shooting-star credit and notice",include_str!("../../themes/marketplace/StarryNight/README.md")),("Ziro, text and Terminal — credits and scope",include_str!("../../themes/expressive/NOTICE.md")),("Official themes (MIT)",include_str!("../../themes/marketplace/LICENSE")),("Montserrat (SIL Open Font License)",include_str!("../../themes/marketplace/BurntSienna/font/OFL.txt")),("Terminal",include_str!("../../themes/expressive/Terminal/LICENSE")),("mcloud",include_str!("../../themes/mcloud/LICENSE")),("Dribbblish Dynamic",include_str!("../../themes/album_dynamic/LICENSE-upstream.txt")),("Winamp Classic",include_str!("../../themes/external/LICENSE-winamp-classic.txt")),("PioneerVFD",include_str!("../../themes/external/LICENSE-pioneervfd.txt")),("Frutiger Aero",include_str!("../../themes/external/LICENSE-frutiger-aero.txt")),("Mirage",include_str!("../../themes/extras_visual/Mirage/LICENSE")),("Retrograde",include_str!("../../themes/extras_visual/Retrograde/LICENSE")),("Rhythia",include_str!("../../themes/extras_visual/Rhythia/LICENSE"))] {ui.collapsing(name,|ui|{ui.label(notice);});}});
             // --- Spicetify's own themes on top of that
             section(ui, pad, "Spicetify themes", "Colours come from each theme's color.ini; user.css adds its fonts and any colours it sets on :root. Edits to those files show up here live.", text, sub);
             let (cur_t, cur_s) = self.active_theme();

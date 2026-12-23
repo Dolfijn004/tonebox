@@ -51,7 +51,7 @@ fn listening_card_matches_metadata_buttons_and_clock() {
     assert_eq!(c["buttons"].as_array().unwrap().len(), 2);
     assert_eq!(
         c["buttons"][0]["url"],
-        "https://open.spotify.com/track/0123456789abcdefghijAB"
+        "https://tovie.it.com/tonebox/play/#track=0123456789abcdefghijAB"
     );
     assert_eq!(
         c["buttons"][1]["url"],

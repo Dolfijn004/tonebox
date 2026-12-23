@@ -19,6 +19,7 @@ mod mini;
 mod recommend;
 mod report;
 mod rich_presence;
+mod shared_link;
 mod stats;
 mod timers;
 // The player setup is shared with the setup program, so both do the same thing.
@@ -33,9 +34,12 @@ mod wordlyrics;
 use std::path::PathBuf;
 
 fn main() -> eframe::Result {
+    // Protocol invocation is a separate, strictly validated entry point before any debug flags.
+    let argv: Vec<String> = std::env::args_os().skip(1).map(|a| a.to_string_lossy().into_owned()).collect();
+    let Ok(shared_track) = shared_link::launch_arg(&argv) else { return Ok(()) };
     logger::init();
     app::trace("start");
-    let args: Vec<String> = std::env::args().collect();
+    let args = argv;
     let screenshot = args.iter().position(|a| a == "--screenshot").and_then(|i| args.get(i + 1)).map(PathBuf::from);
     // --size 1440x1700 makes a taller window, so one screenshot can hold a long panel.
     let size = args
@@ -47,6 +51,9 @@ fn main() -> eframe::Result {
     // One Tonebox at a time, and the window guard runs before Spotify can show anything.
     if screenshot.is_none() {
         if engine::already_running() {
+            if let Some(track) = &shared_track {
+                if shared_link::forward(track).is_err() { updater::open_url(&track.spotify_url()); }
+            }
             return Ok(());
         }
         engine::KEEP_HIDDEN.store(app::hide_engine_setting(), std::sync::atomic::Ordering::SeqCst);
@@ -87,5 +94,9 @@ fn main() -> eframe::Result {
         },
         ..Default::default()
     };
-    eframe::run_native("Tonebox", options, Box::new(move |cc| Ok(Box::new(app::TonApp::new(cc, screenshot, booted)))))
+    eframe::run_native("Tonebox", options, Box::new(move |cc| {
+        let mut player = app::TonApp::new(cc, screenshot, booted);
+        player.listen_for_shared_tracks(&cc.egui_ctx, shared_track);
+        Ok(Box::new(player))
+    }))
 }

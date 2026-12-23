@@ -74,6 +74,9 @@ fn library_rows(library: &[Card], filter: Option<&str>, query: &str, sort: &str,
 impl TonApp {
     // ------------------------------------------------------------- library panel
     pub(super) fn library_panel(&mut self, ui: &mut Ui) {
+        self.flow_side_gradient(ui);
+        self.dribbblish_header(ui);
+        self.mcloud_sidebar(ui);
         let text = self.c("text");
         let sub = self.c("subtext");
         let card = self.c("main-elevated");

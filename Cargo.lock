@@ -3193,10 +3193,11 @@ dependencies = [
 
 [[package]]
 name = "tonebox"
-version = "0.1.35"
+version = "0.1.36"
 dependencies = [
  "dirs",
  "eframe",
+ "getrandom 0.4.3",
  "image",
  "serde",
  "serde_json",

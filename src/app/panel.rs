@@ -71,6 +71,11 @@ pub fn draw(app: &mut TonApp, ctx: &egui::Context) {
                   // Paint the list's own paper, so no white gap shows under the rows.
                   Frame::new().fill(card).show(ui, |ui| {
                     themes(app, ui, ctx, text, sub);
+                    app.record_motion_option(ui);
+                    if app.mcloud_on() {
+                        if ui.checkbox(&mut app.settings.mcloud_full_controls,"Use standard player bar").changed(){app.save_settings();}
+                        if ui.checkbox(&mut app.settings.mcloud_still,"Reduce player motion").changed(){app.save_settings();}
+                    }
                     heading(ui, "Audio and playback", sub);
                     if pill(ui, "Spotify settings", app.c("button"), on(app.c("button")), None).clicked() {
                         app.panel_open = false;
@@ -331,7 +336,7 @@ fn toggle_row(ui: &mut Ui, title: &str, body: &str, value: bool, text: Color32, 
     next
 }
 
-/// The eleven built-in themes, two to a row, with the one in use ringed.
+/// The built-in themes and reviewed marketplace ports, two to a row, with the one in use ringed.
 fn themes(app: &mut TonApp, ui: &mut Ui, ctx: &egui::Context, text: Color32, sub: Color32) {
     heading(ui, "Theme", sub);
     let current = app.settings.builtin.clone();
@@ -386,7 +391,7 @@ fn themes(app: &mut TonApp, ui: &mut Ui, ctx: &egui::Context, text: Color32, sub
             app.apply_theme(ctx);
         }
         // The Spicetify theme and scheme picker, and the page that installs and removes extensions.
-        if pill(ui, "Spicetify themes and extensions", Color32::TRANSPARENT, accent, None)
+        if pill(ui, "Browse Marketplace themes", Color32::TRANSPARENT, accent, None)
             .on_hover_text("Every Spicetify theme with its schemes, and the Extensions page")
             .clicked()
         {
@@ -471,7 +476,7 @@ fn discord_section(app: &mut TonApp, ui: &mut Ui, text: Color32, sub: Color32) {
             else if app.presence.status().is_empty() {"Ready. Play a public track in Spotify with Discord desktop open."}
             else {app.presence.status()};
         ui.label(egui::RichText::new(line).font(regular(12.0)).color(sub));
-        ui.label(egui::RichText::new("Paused, private and local tracks stay off your card. Friends get a Spotify link, not a synced session.").font(regular(11.0)).color(sub));
+        ui.label(egui::RichText::new("Paused, private and local tracks stay off your card. Friends can play the track in ToneBox or Spotify. This is not a synced session.").font(regular(11.0)).color(sub));
     }
     if changed {app.set_presence_options();app.save_settings();}
 }

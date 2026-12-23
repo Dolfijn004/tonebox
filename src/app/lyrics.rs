@@ -77,6 +77,7 @@ impl TonApp {
         self.ask_word_times();
         let style = self.lyrics_style(ui);
         self.lyrics_backdrop(ui, &style);
+        self.extra_highway(ui);
         self.lyrics_view(ui, false, &style);
     }
 

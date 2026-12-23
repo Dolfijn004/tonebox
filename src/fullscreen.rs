@@ -219,7 +219,7 @@ pub fn backdrop(p: &egui::Painter, rect: Rect, pal: &Palette, tint: [Color32; 3]
 
 /// Draws the view inside `rect` and returns what the person asked for. `tint` is what the cover is
 /// made of and `t` the seconds since start, so the backdrop drifts.
-pub fn body(ui: &mut egui::Ui, rect: Rect, st: &PlayerState, pos: f64, images: &mut Images, pal: &Palette, tint: [Color32; 3], t: f32) -> Vec<Action> {
+pub fn body(ui: &mut egui::Ui, rect: Rect, st: &PlayerState, pos: f64, images: &mut Images, pal: &Palette, tint: [Color32; 3], t: f32, deck: Option<f32>) -> Vec<Action> {
     let mut out: Vec<Action> = Vec::new();
     let base = base(pal);
     let text: Color32 = on_dark(pal.get("text"));
@@ -245,6 +245,10 @@ pub fn body(ui: &mut egui::Ui, rect: Rect, st: &PlayerState, pos: f64, images: &
     if st.ad {
         p.rect_filled(l.cover, 10.0, card);
         p.text(l.cover.center(), Align2::CENTER_CENTER, "AD", bold(28.0), sub);
+    } else if let Some(angle)=deck.filter(|_|!st.img.is_empty()) {
+        let (j,d)=crate::themes::drastic::record_rects(l.cover);
+        crate::themes::drastic::vinyl(&p,d,angle,accent);
+        cover(&p,images,j,&st.img,0.,false,card,sub);
     } else {
         cover(&p, images, l.cover, &st.img, 10.0, false, card, sub);
     }

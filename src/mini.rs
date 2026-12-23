@@ -119,6 +119,11 @@ pub fn layout(rect: Rect) -> Layout {
 
 /// Draws the inside of the mini window and returns what the person asked for.
 pub fn body(ui: &mut egui::Ui, st: &PlayerState, pos: f64, images: &mut Images, pal: &Palette) -> Vec<Action> {
+    themed_body(ui, st, pos, images, pal, true)
+}
+
+/// Reuse the transport in StarryNight’s transparent right-column dock.
+pub fn themed_body(ui: &mut egui::Ui, st: &PlayerState, pos: f64, images: &mut Images, pal: &Palette, opaque: bool) -> Vec<Action> {
     let mut out: Vec<Action> = Vec::new();
     let text: Color32 = pal.get("text");
     let sub: Color32 = pal.get("subtext");
@@ -126,7 +131,7 @@ pub fn body(ui: &mut egui::Ui, st: &PlayerState, pos: f64, images: &mut Images, 
     let card: Color32 = pal.get("card");
     let rect = ui.max_rect();
     let l = layout(rect);
-    ui.painter().rect_filled(rect, 0.0, pal.get("main"));
+    if opaque { ui.painter().rect_filled(rect, 0.0, pal.get("main")); }
     let p = ui.painter().clone();
 
     // Cover: the way to the album. An ad gets a plain square with AD on it.

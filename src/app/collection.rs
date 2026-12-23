@@ -36,22 +36,34 @@ impl TonApp {
         egui::ScrollArea::vertical().id_salt(("page", uri)).auto_shrink([false, false]).show(ui, |ui| {
             let pad = content_pad(ui.available_width());
             let width = ui.available_width();
+            if self.mcloud_on() && uri.starts_with("spotify:artist:") {
+                self.mcloud_artist_header(ui, &data, base);
+            } else if !self.extra_collection_header(ui,&data,liked) {
             // Header: cover, type, big title, meta line.
-            let (hrect, _) = ui.allocate_exact_size(vec2(width, 280.0), Sense::hover());
+            let textmode=self.expressive_kind()==Some(crate::themes::expressive::Kind::Text);
+            let compact=textmode.then(|| expressive::text_header(ui.painter(), &data.name, width-pad*2., text));
+            let (hrect, _) = ui.allocate_exact_size(vec2(width, compact.as_ref().map_or(280., |h| h.height)), Sense::hover());
             let p = ui.painter().clone();
             let cs = (hrect.height() - 48.0).min(232.0);
             let img = Rect::from_min_size(pos2(hrect.left() + pad, hrect.bottom() - cs - 24.0), Vec2::splat(cs));
-            p.rect_filled(img.translate(vec2(0.0, 4.0)).expand(2.0), 6.0, with_alpha(Color32::BLACK, 0.35));
+            if !textmode {
+            if self.expressive_kind()!=Some(crate::themes::expressive::Kind::Ziro) {p.rect_filled(img.translate(vec2(0.0, 4.0)).expand(2.0), 6.0, with_alpha(Color32::BLACK, 0.35));}
             if liked {
                 liked_cover(&p, img, self.c("accent"), self.c("button-active"));
             } else {
                 self.cov(&p, img, &data.img, 6.0, uri.starts_with("spotify:artist:"));
             }
-            let tx = img.right() + 24.0;
+            }
+            let tx = if textmode {hrect.left()+pad}else{img.right()+24.0};
             let tw = hrect.right() - tx - pad;
-            text_clip(&p, pos2(tx, img.top() + 40.0), Align2::LEFT_TOP, &data.sub, regular(14.0), text, tw);
+            let type_y=compact.as_ref().map_or(img.top()+40.,|h| hrect.top()+h.type_y);
+            text_clip(&p, pos2(tx,type_y), Align2::LEFT_TOP, &data.sub, regular(14.0), text, tw);
+            if let Some(h)=&compact {
+                p.galley(pos2(tx,hrect.top()+h.title_y),h.title.clone(),text);
+            }else{
             let title_size = Self::header_title_size(|size| p.layout_no_wrap(data.name.clone(), bold(size), text).size().x <= tw);
             text_wrap(&p, pos2(tx, img.top() + 62.0), &data.name, bold(title_size), text, tw, 2);
+            }
             let total: f64 = data.tracks.iter().map(|t| t.ms).sum();
             let mut meta = vec![];
             if !data.owner.is_empty() {
@@ -63,8 +75,10 @@ impl TonApp {
             if !uri.starts_with("spotify:artist:") {
                 meta.push(format!("{} songs, {}", data.tracks.len(), fmt_total(total)));
             }
-            text_clip(&p, pos2(tx, img.bottom() - 4.0), Align2::LEFT_BOTTOM, &meta.join(" • "), regular(14.0), text, tw);
+            let (meta_y,anchor)=compact.as_ref().map_or((img.bottom()-4.,Align2::LEFT_BOTTOM),|h|(hrect.top()+h.meta_y,Align2::LEFT_TOP));
+            text_clip(&p, pos2(tx,meta_y), anchor, &meta.join(" • "), regular(14.0), text, tw);
 
+            }
             // Action bar.
             ui.add_space(12.0);
             ui.horizontal(|ui| {
@@ -420,21 +434,23 @@ impl TonApp {
 
     #[allow(clippy::too_many_arguments)]
     pub(super) fn track_table(&mut self, ui: &mut Ui, pad: f32, tracks: &[Track], ctx: &str, show_album: bool, show_added: bool, header: bool) {
+        let ix = if self.broad_transport_type() {48.} else {INDEX_COL};
         let text = self.c("text");
         let sub = self.c("subtext");
         let width = ui.available_width() - pad * 2.0;
         let album_col = show_album && width > 640.0;
         let added_col = show_added && width > 900.0;
         let dur_w = 72.0;
-        let title_w = if album_col { (width - INDEX_COL - dur_w - if added_col { 160.0 } else { 0.0 }) * 0.55 } else { width - INDEX_COL - dur_w - 16.0 };
-        let album_x = INDEX_COL + 16.0 + title_w + 16.0;
+        let title_w = if album_col { (width - ix - dur_w - if added_col { 160.0 } else { 0.0 }) * 0.55 } else { width - ix - dur_w - 16.0 };
+        let album_x = ix + 16.0 + title_w + 16.0;
         let added_x = width - dur_w - 160.0;
         if header {
             let (r, _) = ui.allocate_exact_size(vec2(ui.available_width(), 36.0), Sense::hover());
             let row = Rect::from_min_size(pos2(r.left() + pad, r.top()), vec2(width, 36.0));
             let p = ui.painter();
-            p.text(pos2(row.left() + INDEX_COL / 2.0, row.center().y), Align2::CENTER_CENTER, "#", regular(14.0), sub);
-            p.text(pos2(row.left() + INDEX_COL + 16.0, row.center().y), Align2::LEFT_CENTER, "Title", regular(14.0), sub);
+            let sub=self.extra_table_header(p,row,&[ix+5., if album_col {album_x-5.}else{0.}, if added_col {added_x-5.}else{0.},width-dur_w]).unwrap_or(sub);
+            p.text(pos2(row.left() + ix / 2.0, row.center().y), Align2::CENTER_CENTER, "#", regular(14.0), sub);
+            p.text(pos2(row.left() + ix + 16.0, row.center().y), Align2::LEFT_CENTER, "Title", regular(14.0), sub);
             if album_col {
                 p.text(pos2(row.left() + album_x, row.center().y), Align2::LEFT_CENTER, "Album", regular(14.0), sub);
             }
@@ -467,7 +483,7 @@ impl TonApp {
             } else if resp.hovered() {
                 p.rect_filled(row, 4.0, self.c("highlight"));
             }
-            let ic = pos2(row.left() + INDEX_COL / 2.0, row.center().y);
+            let ic = pos2(row.left() + ix / 2.0, row.center().y);
             let hover_play = ui.interact(Rect::from_center_size(ic, Vec2::splat(28.0)), ui.scope_id().with(("rp", i, &t.uri)), Sense::click());
             if resp.hovered() || hover_play.hovered() {
                 icons::paint(&p, Rect::from_center_size(ic, Vec2::splat(14.0)), if current && self.state.playing { Icon::Pause } else { Icon::Play }, text);
@@ -476,17 +492,17 @@ impl TonApp {
             } else {
                 p.text(ic, Align2::CENTER_CENTER, format!("{}", i + 1), regular(15.0), if current { self.c("accent") } else { sub });
             }
-            let mut tx = row.left() + INDEX_COL + 16.0;
-            if show_album && !t.img.is_empty() {
+            let mut tx = row.left() + ix + 16.0;
+            if show_album && !t.img.is_empty() && self.expressive_kind()!=Some(crate::themes::expressive::Kind::Text) {
                 let img = Rect::from_min_size(pos2(tx, row.center().y - 20.0), Vec2::splat(40.0));
                 if near.intersects(row) {
                     self.cov(&p, img, &t.img, 4.0, false);
                 }
                 tx = img.right() + 12.0;
             }
-            let tw = row.left() + INDEX_COL + 16.0 + title_w - tx;
+            let tw = row.left() + ix + 16.0 + title_w - tx;
             let fade = if t.playable { 1.0 } else { 0.45 };
-            text_clip(&p, pos2(tx, row.center().y - 2.0), Align2::LEFT_BOTTOM, &t.name, regular(16.0), with_alpha(if current { self.c("accent") } else { text }, fade), tw);
+            text_clip(&p, pos2(tx, row.center().y - 2.0), Align2::LEFT_BOTTOM, &t.name, regular(if self.broad_transport_type() {18.} else {16.}), with_alpha(if current { self.c("accent") } else { text }, fade), tw);
             let artists = t.artists.iter().map(|a| a.name.as_str()).filter(|n| !n.is_empty()).collect::<Vec<_>>().join(", ");
             let mut ax = tx;
             if t.explicit {
@@ -495,7 +511,7 @@ impl TonApp {
                 p.text(e.center(), Align2::CENTER_CENTER, "E", bold(10.0), self.c("main"));
                 ax += 22.0;
             }
-            text_clip(&p, pos2(ax, row.center().y + 4.0), Align2::LEFT_TOP, &artists, regular(14.0), with_alpha(sub, fade), tw - (ax - tx));
+            text_clip(&p, pos2(ax, row.center().y + 4.0), Align2::LEFT_TOP, &artists, regular(if self.broad_transport_type() {16.} else {14.}), with_alpha(sub, fade), tw - (ax - tx));
             if album_col {
                 text_clip(&p, pos2(row.left() + album_x, row.center().y), Align2::LEFT_CENTER, &t.album.name, regular(14.0), sub, (if added_col { added_x } else { width - dur_w }) - album_x - 16.0);
             }

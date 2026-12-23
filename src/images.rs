@@ -13,7 +13,7 @@ pub enum Slot {
     Loading,
     /// The cover, its average colour, a tiny blurred copy for a soft backdrop, and the three
     /// colours it is made of.
-    Ready(TextureHandle, Color32, TextureHandle, [Color32; 3]),
+    Ready(TextureHandle, Color32, TextureHandle, [Color32; 3], Box<[u8;512]>),
     Failed,
 }
 
@@ -127,6 +127,16 @@ fn decode(bytes: &[u8]) -> Option<(ColorImage, Color32, ColorImage, [Color32; 3]
     Some((cover, avg, blur, palette))
 }
 
+fn cover_samples(img:&ColorImage)->Box<[u8;512]> {
+    let mut out=Box::new([0;512]); let [w,h]=img.resolution();
+    if w==0 || h==0 {return out}
+    for y in 0..16 { for x in 0..32 {
+        let c=img[(((2*x+1)*w/64).min(w-1),((2*y+1)*h/32).min(h-1))];
+        out[y*32+x]=((54*c.r() as u16+183*c.g() as u16+19*c.b() as u16)/256)as u8;
+    }}
+    out
+}
+
 impl Images {
     pub fn new(ctx: egui::Context) -> Images {
         let (req, req_rx) = channel::<String>();
@@ -159,12 +169,12 @@ impl Images {
         while let Ok((url, out)) = self.done.try_recv() {
             let ready = out.is_some();
             let slot = match out {
-                Some((img, avg, blur, palette)) => Slot::Ready(
+                Some((img, avg, blur, palette)) => { let luma=cover_samples(&img); Slot::Ready(
                     ctx.load_texture(&url, img, TextureOptions::LINEAR),
                     avg,
                     ctx.load_texture(format!("{url}#blur"), blur, TextureOptions::LINEAR),
-                    palette,
-                ),
+                    palette, luma,
+                )},
                 None => Slot::Failed,
             };
             if ready {
@@ -204,7 +214,7 @@ impl Images {
             return None;
         }
         match self.slots.get(url) {
-            Some(Slot::Ready(t, c, _, _)) => {
+            Some(Slot::Ready(t, c, _, _, _)) => {
                 let (id, c) = (t.id(), *c);
                 match self.used.get_mut(url) {
                     Some(at) => *at = Instant::now(),
@@ -231,22 +241,29 @@ impl Images {
         }
         let _ = self.get(url);
         match self.slots.get(url) {
-            Some(Slot::Ready(_, _, b, _)) => Some(b.id()),
+            Some(Slot::Ready(_, _, b, _, _)) => Some(b.id()),
             _ => None,
         }
     }
 
     /// The three colours of a cover, for the moving backdrop of the full screen. Asks for the cover
     /// when it is new, so the colours arrive with the picture and follow a new song by themselves.
+    pub fn cached_tint(&self, url:&str)->Option<[Color32;3]> {match self.slots.get(url){Some(Slot::Ready(_,_,_,palette,_))=>Some(*palette),_=>None}}
     pub fn tint(&mut self, url: &str) -> Option<[Color32; 3]> {
         if url.is_empty() {
             return None;
         }
         let _ = self.get(url);
         match self.slots.get(url) {
-            Some(Slot::Ready(_, _, _, p)) => Some(*p),
+            Some(Slot::Ready(_, _, _, p, _)) => Some(*p),
             _ => None,
         }
+    }
+
+    /// A tiny luminance thumbnail from the existing decoded cover. No duplicate download or disk cache.
+    pub fn ascii_samples(&mut self, url:&str)->Option<[u8;512]> {
+        self.get(url)?;
+        match self.slots.get(url)? {Slot::Ready(_,_,_,_,luma)=>Some(**luma),_=>None}
     }
 
     pub fn pending(&self) -> usize {
@@ -293,5 +310,25 @@ mod tests {
         assert_eq!(p[0], p[1]);
         assert_eq!(p[1], p[2]);
         assert!(p[0].r() > 80 && p[0].b() > 120, "the colour is the cover's: {:?}", p[0]);
+    }
+}
+
+#[cfg(test)]
+impl Images {
+    /// An original synthetic cover for native renderer tests. No network, disk caches or logged-in data.
+    pub(crate) fn fixture_cover(&mut self, ctx:&egui::Context, name:&str) {
+        let n=96usize;let mut data=Vec::with_capacity(n*n);
+        for y in 0..n {for x in 0..n{
+            let u=x as f32/n as f32;let v=y as f32/n as f32;
+            let moon=((u-0.64).powi(2)+(v-0.3).powi(2)).sqrt();
+            let ridge=0.56+0.12*(u*11.).sin()-0.05*u;
+            let c=if moon<0.145 {Color32::from_rgb(255,215,154)}
+              else if v>ridge {let a=(v-ridge)*100.;Color32::from_rgb((31.+a) as u8,(35.+a) as u8,(70.+a) as u8)}
+              else{Color32::from_rgb((38.+146.*v) as u8,(36.+53.*v) as u8,(98.+59.*u) as u8)};
+            data.push(c);
+        }}
+        let im=ColorImage::new([n,n],data);let luma=cover_samples(&im);let avg=Color32::from_rgb(109,86,125);
+        let t=ctx.load_texture("offline-fixture-cover",im,TextureOptions::LINEAR);
+        self.slots.insert(name.into(),Slot::Ready(t.clone(),avg,t,[avg,Color32::from_rgb(255,215,154),Color32::from_rgb(31,35,70)],luma));
     }
 }

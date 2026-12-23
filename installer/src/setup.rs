@@ -5,6 +5,8 @@
 
 use std::path::{Path, PathBuf};
 use std::process::Command;
+#[path="protocol.rs"]
+mod protocol;
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::time::{Duration, Instant};
 
@@ -26,6 +28,7 @@ pub static REMOVE_FOLDER_ON_EXIT: AtomicBool = AtomicBool::new(false);
 mod win {
     use std::ffi::c_void;
     pub type Hkey = *mut c_void;
+    pub const HKCR:Hkey = 0x8000_0000u32 as i32 as isize as Hkey;
     pub const HKCU: Hkey = 0x8000_0001u32 as i32 as isize as Hkey;
     #[link(name = "user32")]
     unsafe extern "system" {
@@ -36,6 +39,9 @@ mod win {
     unsafe extern "system" {
         pub fn RegCreateKeyExW(key: Hkey, sub: *const u16, reserved: u32, class: *const u16, options: u32, sam: u32, sa: *mut c_void, out: *mut Hkey, disposition: *mut u32) -> i32;
         pub fn RegSetValueExW(key: Hkey, name: *const u16, reserved: u32, kind: u32, data: *const u8, len: u32) -> i32;
+        pub fn RegOpenKeyExW(key:Hkey,sub:*const u16,options:u32,access:u32,out:*mut Hkey)->i32;
+        pub fn RegRenameKey(key:Hkey,sub:*const u16,new_name:*const u16)->i32;
+        pub fn RegGetValueW(key:Hkey,sub:*const u16,name:*const u16,flags:u32,kind:*mut u32,data:*mut c_void,len:*mut u32)->i32;
         pub fn RegDeleteTreeW(key: Hkey, sub: *const u16) -> i32;
         pub fn RegCloseKey(key: Hkey) -> i32;
     }
@@ -282,12 +288,14 @@ pub fn install(desktop: bool, step: &dyn Fn(usize)) -> Result<Option<String>, St
     }
     step(3);
     register(&dir, &exe, &uninstaller)?;
+    let protocol_warning=protocol::install(&exe).err();
     step(4);
     if !desktop {
         // An earlier install may have made one.
         let _ = powershell("$f = [Environment]::GetFolderPath('Desktop'); if ($f) { Remove-Item -LiteralPath (Join-Path $f 'Tonebox.lnk') -Force -ErrorAction SilentlyContinue }");
     }
     let mut warning = make_shortcuts(&exe, &dir, desktop).err().map(|e| format!("The shortcuts couldn't be made ({e}). Tonebox is in {}", dir.display()));
+    if let Some(w)=protocol_warning { warning=Some(match warning {Some(existing)=>format!("{existing} {w}"),None=>w}); }
     // What Tonebox plays through, before it first opens. Everything already there is skipped.
     let prep = crate::player_setup::prepare(&|i| step(5 + i)).map_err(|e| format!("Tonebox is installed, but its player isn't ready: {e}"))?;
     if let Some(w) = prep.warning {
@@ -328,6 +336,7 @@ pub fn uninstall(delete_settings: bool, step: &dyn Fn(usize)) -> Result<Option<S
     step(1);
     remove_shortcuts();
     step(2);
+    let protocol_warning=protocol::uninstall(&dir.join(EXE_NAME)).err();
     unsafe {
         win::RegDeleteTreeW(win::HKCU, wide(UNINSTALL_KEY).as_ptr());
     }
@@ -342,7 +351,7 @@ pub fn uninstall(delete_settings: bool, step: &dyn Fn(usize)) -> Result<Option<S
         }
     }
     REMOVE_FOLDER_ON_EXIT.store(true, Ordering::SeqCst);
-    Ok(None)
+    Ok(protocol_warning)
 }
 
 /// Called as this program ends: removes the program folder a moment later, when this program

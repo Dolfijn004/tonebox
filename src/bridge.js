@@ -2,7 +2,7 @@
 // It only reads Spotify's own state and calls Spotify's own player functions,
 // so Spotify's engine keeps doing the streaming, the ads and the rules.
 window.__tonebox = (() => {
-  const V = 18;
+  const V = 19;
   // Only watch Spotify's own privacy switch when Discord sharing is enabled.
   let privateSession = null, unwatch = null, generation = 0;
   function presenceFields(watch, portrait) {
@@ -422,6 +422,16 @@ window.__tonebox = (() => {
         const m = t.contextTrack?.metadata || {};
         return { uri: t.contextTrack?.uri || "", uid: t.contextTrack?.uid || "", name: m.title || "", artists: [{ name: m.artist_name || "", uri: m.artist_uri || "" }], album: { name: m.album_title || "", uri: m.album_uri || "" }, ms: parseInt(m.duration || "0") || 0, img: img(m.image_url || ""), added: t.provider || "", idx: i, playable: true, explicit: false };
       }).filter((t) => t.uri && !t.uri.startsWith("spotify:delimiter"));
+    },
+    // A link is a request to Spotify's normal player, not a bypass for ads, plans or regions.
+    async playShared(id) {
+      if (typeof id !== "string" || id.length !== 22 || !/^[0-9A-Za-z]+$/.test(id)) throw Error("Invalid track");
+      const P = Spicetify.Player, item = P.data?.item;
+      if (item?.type === "ad" || item?.uri?.startsWith("spotify:ad:") || item?.metadata?.is_advertisement === "true" || P.data?.isAd) return "ad";
+      if (typeof P.playUri === "function") await P.playUri("spotify:track:" + id);
+      else if (Spicetify.Platform.PlayerAPI?.play) await Spicetify.Platform.PlayerAPI.play({ uri: "spotify:track:" + id }, {featureIdentifier:"tonebox"}, {});
+      else throw Error("Player unavailable");
+      return "accepted";
     },
     async play(ctx, uri, uid, idx) {
       const PA = Spicetify.Platform.PlayerAPI;

@@ -1,0 +1,11 @@
+# Additional native Marketplace adaptations
+
+These are independently drawn egui views. Open a collection to see its native layout; all of ToneBox’s original collection actions and track table remain below the new header. Marketplace matching checks both repository and manifest display name. No upstream scripts, album covers, screenshots, logos, fonts, or audio are redistributed or executed. Each adjacent LICENSE is verbatim from the pinned upstream.
+
+| Name | Pinned upstream | Author(s) | Scope and known differences |
+|---|---|---|---|
+| Rhythia | [nukedrust-pixel/Rhythia @ b8b985f7](https://github.com/nukedrust-pixel/Rhythia/tree/b8b985f713e18937cb4bf373db22b22c8958bfdc) | nukedrust-pixel | Gold staggered selector, real cover previews, pointer-wheel and Previous/Next selection, explicit Play/double-click, numbered queue ranks, native note lane driven by actual available line/syllable timestamps. Scrolling does **not** autoplay. No score, invented note timings, gameplay, audio capture or simulated beat data. |
+| Mirage | [Passimoritz/spicetify-mirage @ 3ee72ff5](https://github.com/Passimoritz/spicetify-mirage/tree/3ee72ff50ad66655af19445e3e95ae18b908acc6) | Passimoritz | Album-tinted glass concert stage on collections. Click **Enter stage** or Ctrl+Shift+M to open a large native stage; Escape returns. Native vector beams/ribbons move with the playback clock (not audio analysis) and freeze when paused or reduced motion is enabled. Cover glow setting respected. Already-authorized synced lyrics when available; otherwise real track/artist or honest empty/ad state. Does not replicate 318 upstream styles, crowd AI, beat detection or a Spotify DOM visualizer. |
+| Retrograde | [skeptical08/Retrograde @ fded0aa0](https://github.com/skeptical08/Retrograde/tree/fded0aa0703843cb644287b8cb5d8ed82afa75d3) | skeptical08 · Retrograde contributors | Graphite panels, compact track rows, silver beveled table headings with column dividers, classic cover/title strip and click-to-expand album art. Library, sort/filter, seek and player actions remain ToneBox's own. Does not embed upstream scripts or its separate lyrics extension. |
+
+CSS and JS remain the user's own settings; choosing these options never edits those files or runs marketplace JavaScript.

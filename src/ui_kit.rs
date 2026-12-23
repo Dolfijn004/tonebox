@@ -203,8 +203,11 @@ pub fn pill(ui: &mut Ui, text: &str, fill: Color32, fg: Color32, outline: Option
 
 /// Thin progress/volume bar. Returns the new fraction while dragged/clicked.
 pub fn slider_bar(ui: &mut Ui, width: f32, frac: f32, track: Color32, fill: Color32, hover_fill: Color32, knob: Color32, enabled: bool) -> (Response, Option<f32>) {
+    slider_bar_height(ui,width,frac,track,fill,hover_fill,knob,enabled,4.)
+}
+pub fn slider_bar_height(ui: &mut Ui, width:f32, frac:f32, track:Color32, fill:Color32, hover_fill:Color32, knob:Color32, enabled:bool,height:f32) -> (Response,Option<f32>) {
     let (rect, resp) = ui.allocate_exact_size(vec2(width, 16.0), if enabled { Sense::click_and_drag() } else { Sense::hover() });
-    let bar = Rect::from_center_size(rect.center(), vec2(width, 4.0));
+    let bar = Rect::from_center_size(rect.center(), vec2(width, height));
     let p = ui.painter();
     p.rect_filled(bar, 2.0, track);
     let mut f = frac.clamp(0.0, 1.0);

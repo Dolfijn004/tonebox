@@ -11,7 +11,7 @@ use serde_json::{Value, json};
 use tungstenite::{Message, WebSocket};
 
 const HELPER: &str = include_str!("bridge.js");
-pub const HELPER_VERSION: u32 = 18;
+pub const HELPER_VERSION: u32 = 19;
 pub const DEFAULT_PORT: u16 = 9222;
 /// The player is read when something is due, not on a fast timer: right after a command, just
 /// after the playing track (or ad) should end, and otherwise every STATE_IDLE_MS (to catch changes
@@ -203,6 +203,7 @@ pub enum Cmd {
     /// Read suggested songs for a playlist from Spotify's playlist service.
     Recommendations { uri: String, samples: Vec<String>, artists: Vec<String> },
     Play { ctx: String, uri: String, uid: String, idx: i64 },
+    SharedPlay(crate::shared_link::Track, Instant, crate::shared_link::Ticket),
     Control(&'static str, Value),
     WindowState(&'static str),
     /// Keep (true) the engine window minimized while it is hidden, or leave it be (false).
@@ -311,6 +312,7 @@ pub enum Evt {
     /// Adding to a playlist stopped because some songs are already in it (playlist, all songs
     /// asked for, the ones already there).
     AlreadyAdded(String, Vec<String>, Vec<String>),
+    SharedPlay(crate::shared_link::Ticket, crate::shared_link::Outcome),
     Notice(String),
     /// The engine answers, but the part Tonebox talks to did not load (Some, with Spotify's own
     /// words), or it works again (None).
@@ -564,6 +566,17 @@ impl Worker {
                 let call = format!("recommendations({},{},{})", js_str(&uri), samples_js, artists_js);
                 let r = self.call(&call).and_then(|v| serde_json::from_value::<crate::recommend::RecPayload>(v).map_err(|e| e.to_string()));
                 self.emit(Evt::Recommendations(uri, r));
+            }
+            Cmd::SharedPlay(track, until, ticket) => {
+                if !ticket.current() || Instant::now() >= until { return Ok(()); } // never play a stale request after reconnection
+                use crate::shared_link::Outcome;
+                let outcome = match self.call(&format!("playShared({})", js_str(track.id()))) {
+                    Ok(v) if v.as_str()==Some("accepted") => Outcome::Accepted,
+                    Ok(v) if v.as_str()==Some("ad") => Outcome::Ad,
+                    _ => Outcome::Unavailable,
+                };
+                self.emit(Evt::SharedPlay(ticket,outcome));
+                if outcome==Outcome::Accepted { self.last_key.clear();self.poll_state()?;self.follow_up(); }
             }
             Cmd::Play { ctx, uri, uid, idx } => {
                 if let Err(e) = self.call(&format!("play({},{},{},{})", js_str(&ctx), js_str(&uri), js_str(&uid), idx)) {

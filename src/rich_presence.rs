@@ -74,8 +74,7 @@ fn avatar(s: &str) -> Option<&str> {
 }
 fn track_url(uri: &str) -> Option<String> {
     let id = uri.strip_prefix("spotify:track:")?;
-    (id.len() == 22 && id.bytes().all(|b| b.is_ascii_alphanumeric()))
-        .then(|| format!("https://open.spotify.com/track/{id}"))
+    crate::shared_link::Track::from_id(id).map(|t| t.landing())
 }
 #[derive(Clone, Debug, PartialEq)]
 pub struct Card {
@@ -124,7 +123,7 @@ pub fn card(p: &Preferences, s: &PlayerState, progress: f64, now: u64) -> Option
         (true, true) => "On Spotify".to_owned(),
     };
     let mut v = json!({"type":2, "details":title, "state":label(&byline),
-        "buttons":[{"label":"Listen on Spotify","url":url},{"label":"Download ToneBox","url":DOWNLOAD}]});
+        "buttons":[{"label":"Play this track","url":url},{"label":"Download ToneBox","url":DOWNLOAD}]});
     // Native Discord badges overlay the cover: never apply an avatar or brand mark over cover art.
     // When the listener chooses the portrait layout, show the portrait instead of altering artwork.
     let portrait = p.avatar.then(|| avatar(&s.profile_image)).flatten();

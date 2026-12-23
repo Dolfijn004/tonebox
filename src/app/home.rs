@@ -2,6 +2,8 @@ use super::*;
 
 impl TonApp {
     pub(super) fn header_gradient(&self, ui: &Ui, base: Color32, height: f32) {
+        if self.port_sky() || self.port_sienna() || matches!(self.catalog_family(),"SharkBlue"|"Dreary"|"Onepunch"|"Blossom") { return; }
+        if self.expressive_kind().is_some(){return}
         let rect = ui.max_rect();
         let top = Rect::from_min_size(rect.min, vec2(rect.width(), height));
         let main = self.c("main");
@@ -23,6 +25,7 @@ impl TonApp {
         self.header_gradient(ui, mix(glow, self.c("main"), 0.55), 320.0);
         egui::ScrollArea::vertical().id_salt("home").auto_shrink([false, false]).show(ui, |ui| {
             let pad = content_pad(ui.available_width());
+            self.extra_home(ui);self.expressive_banner(ui);
             ui.add_space(16.0);
             ui.horizontal(|ui| {
                 ui.add_space(pad);

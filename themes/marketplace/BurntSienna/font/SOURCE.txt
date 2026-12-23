@@ -1,0 +1,1 @@
+Google Fonts ofl/montserrat, at 26975696d3c3e450ebae6be2da3f2b86ad65500e, unmodified variable font, regular upright, weights 100-900. Source: https://github.com/google/fonts/tree/26975696d3c3e450ebae6be2da3f2b86ad65500e/ofl/montserrat

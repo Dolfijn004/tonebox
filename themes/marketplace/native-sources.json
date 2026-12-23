@@ -1,0 +1,464 @@
+{
+  "schema": 1,
+  "scope": "Local native settings mapped to 23 unique Marketplace listings. Paths relative to themes/. With LICENSE notices and shared upstream official manifest. Original source code, web artwork, CSS and JavaScript not shipped. Palette and font inputs identified separately.",
+  "entries": [
+    {
+      "title": "Terminal",
+      "repository": "jesuisban22-code/spicetify-terminal",
+      "revision": "da7cfec1e9f598e096549fea5ef7f772476ebf8c",
+      "source": "https://github.com/jesuisban22-code/spicetify-terminal/tree/da7cfec1e9f598e096549fea5ef7f772476ebf8c",
+      "creators": "jesuisban22-code",
+      "license": "MIT",
+      "notice": "expressive/Terminal/LICENSE",
+      "adapter": "Native implementation; see per-component coverage and omissions",
+      "scope": "expressive/NOTICE.md",
+      "redistributedInputs": [
+        "expressive/Terminal/color.ini",
+        "expressive/Terminal/manifest.json",
+        "expressive/Terminal/README.md"
+      ],
+      "extraAttribution": [],
+      "verification": [
+        "app::marketplace_browser::tests::sources_are_pinned_and_same_name_projects_are_not_collapsed",
+        "app::marketplace_capture::fictional_native_marketplace_capture_and_layout",
+        "app::expressive::tests"
+      ]
+    },
+    {
+      "title": "Ziro",
+      "repository": "spicetify/spicetify-themes",
+      "revision": "78a2b38413c2b4fb64b44ffeab2bc41b04dd11ce",
+      "source": "https://github.com/spicetify/spicetify-themes/tree/78a2b38413c2b4fb64b44ffeab2bc41b04dd11ce/Ziro",
+      "creators": "schnensch0",
+      "license": "MIT",
+      "notice": "marketplace/LICENSE",
+      "adapter": "Native implementation; see per-component coverage and omissions",
+      "scope": "marketplace/CATALOG.md",
+      "redistributedInputs": [
+        "marketplace/Ziro/color.ini",
+        "expressive/Ziro/color.ini",
+        "expressive/Ziro/README.md"
+      ],
+      "extraAttribution": [
+        "Playing icon SVG: CharlieS & harbassan (https://github.com/schnensch0/ziro#credits); external artwork not shipped or used."
+      ],
+      "verification": [
+        "app::marketplace_browser::tests::sources_are_pinned_and_same_name_projects_are_not_collapsed",
+        "app::marketplace_capture::fictional_native_marketplace_capture_and_layout",
+        "themes::catalog::tests"
+      ]
+    },
+    {
+      "title": "Rhythia",
+      "repository": "nukedrust-pixel/Rhythia",
+      "revision": "b8b985f713e18937cb4bf373db22b22c8958bfdc",
+      "source": "https://github.com/nukedrust-pixel/Rhythia/tree/b8b985f713e18937cb4bf373db22b22c8958bfdc",
+      "creators": "nukedrust-pixel",
+      "license": "MIT",
+      "notice": "extras_visual/Rhythia/LICENSE",
+      "adapter": "Native implementation; see per-component coverage and omissions",
+      "scope": "extras_visual/README.md",
+      "redistributedInputs": [],
+      "extraAttribution": [],
+      "verification": [
+        "app::marketplace_browser::tests::sources_are_pinned_and_same_name_projects_are_not_collapsed",
+        "app::marketplace_capture::fictional_native_marketplace_capture_and_layout",
+        "app::extras_visual::tests"
+      ]
+    },
+    {
+      "title": "Frutiger Aero",
+      "repository": "SrPictus/Pic-studio",
+      "revision": "7fc733b8b281304dd9f8e6fd984810c1c8d0c976",
+      "source": "https://github.com/SrPictus/Pic-studio/tree/7fc733b8b281304dd9f8e6fd984810c1c8d0c976/themes/frutiger-aero",
+      "creators": "SrPictus",
+      "license": "MIT",
+      "notice": "external/LICENSE-frutiger-aero.txt",
+      "adapter": "Native implementation; see per-component coverage and omissions",
+      "scope": "external/README.md",
+      "redistributedInputs": [],
+      "extraAttribution": [],
+      "verification": [
+        "app::marketplace_browser::tests::sources_are_pinned_and_same_name_projects_are_not_collapsed",
+        "app::marketplace_capture::fictional_native_marketplace_capture_and_layout",
+        "app::external::tests"
+      ]
+    },
+    {
+      "title": "PioneerVFD",
+      "repository": "adainstarks/PioneerVFD",
+      "revision": "5f738353d8a54716cdc87d70e423ffa8e1bedbbd",
+      "source": "https://github.com/adainstarks/PioneerVFD/tree/5f738353d8a54716cdc87d70e423ffa8e1bedbbd",
+      "creators": "adainstarks",
+      "license": "MIT",
+      "notice": "external/LICENSE-pioneervfd.txt",
+      "adapter": "Native implementation; see per-component coverage and omissions",
+      "scope": "external/README.md",
+      "redistributedInputs": [],
+      "extraAttribution": [],
+      "verification": [
+        "app::marketplace_browser::tests::sources_are_pinned_and_same_name_projects_are_not_collapsed",
+        "app::marketplace_capture::fictional_native_marketplace_capture_and_layout",
+        "app::external::tests"
+      ]
+    },
+    {
+      "title": "Winamp Classic",
+      "repository": "afonsoamaro/spicetify-winamp-classic",
+      "revision": "fb95ec5dbbe2b7eaaeaf051dc437d1ecacad94bd",
+      "source": "https://github.com/afonsoamaro/spicetify-winamp-classic/tree/fb95ec5dbbe2b7eaaeaf051dc437d1ecacad94bd",
+      "creators": "afonsoamaro",
+      "license": "MIT",
+      "notice": "external/LICENSE-winamp-classic.txt",
+      "adapter": "Native implementation; see per-component coverage and omissions",
+      "scope": "external/README.md",
+      "redistributedInputs": [],
+      "extraAttribution": [],
+      "verification": [
+        "app::marketplace_browser::tests::sources_are_pinned_and_same_name_projects_are_not_collapsed",
+        "app::marketplace_capture::fictional_native_marketplace_capture_and_layout",
+        "app::external::tests"
+      ]
+    },
+    {
+      "title": "mcloud",
+      "repository": "mcloudHQ/mcloud",
+      "revision": "d4581b9f71d2e605998b273ea6a952ac1dc86650",
+      "source": "https://github.com/mcloudHQ/mcloud/tree/d4581b9f71d2e605998b273ea6a952ac1dc86650",
+      "creators": "bulutakbulutt",
+      "license": "MIT",
+      "notice": "mcloud/LICENSE",
+      "adapter": "Native implementation; see per-component coverage and omissions",
+      "scope": "mcloud/README.md",
+      "redistributedInputs": [
+        "mcloud/color.ini"
+      ],
+      "extraAttribution": [],
+      "verification": [
+        "app::marketplace_browser::tests::sources_are_pinned_and_same_name_projects_are_not_collapsed",
+        "app::marketplace_capture::fictional_native_marketplace_capture_and_layout",
+        "app::mcloud::tests"
+      ]
+    },
+    {
+      "title": "Mirage",
+      "repository": "Passimoritz/spicetify-mirage",
+      "revision": "3ee72ff50ad66655af19445e3e95ae18b908acc6",
+      "source": "https://github.com/Passimoritz/spicetify-mirage/tree/3ee72ff50ad66655af19445e3e95ae18b908acc6",
+      "creators": "Passimoritz",
+      "license": "MIT",
+      "notice": "extras_visual/Mirage/LICENSE",
+      "adapter": "Native implementation; see per-component coverage and omissions",
+      "scope": "extras_visual/README.md",
+      "redistributedInputs": [],
+      "extraAttribution": [],
+      "verification": [
+        "app::marketplace_browser::tests::sources_are_pinned_and_same_name_projects_are_not_collapsed",
+        "app::marketplace_capture::fictional_native_marketplace_capture_and_layout",
+        "app::extras_visual::tests"
+      ]
+    },
+    {
+      "title": "Retrograde",
+      "repository": "skeptical08/Retrograde",
+      "revision": "fded0aa0703843cb644287b8cb5d8ed82afa75d3",
+      "source": "https://github.com/skeptical08/Retrograde/tree/fded0aa0703843cb644287b8cb5d8ed82afa75d3",
+      "creators": "skeptical08",
+      "license": "MIT",
+      "notice": "extras_visual/Retrograde/LICENSE",
+      "adapter": "Native implementation; see per-component coverage and omissions",
+      "scope": "extras_visual/README.md",
+      "redistributedInputs": [],
+      "extraAttribution": [],
+      "verification": [
+        "app::marketplace_browser::tests::sources_are_pinned_and_same_name_projects_are_not_collapsed",
+        "app::marketplace_capture::fictional_native_marketplace_capture_and_layout",
+        "app::extras_visual::tests"
+      ]
+    },
+    {
+      "title": "Dribbblish Dynamic",
+      "repository": "JulienMaille/dribbblish-dynamic-theme",
+      "revision": "4aea01a2e49b261fb18a54c5d284d75a7baa1d19",
+      "source": "https://github.com/JulienMaille/dribbblish-dynamic-theme/tree/4aea01a2e49b261fb18a54c5d284d75a7baa1d19",
+      "creators": "khanhas, harbassan, Julien",
+      "license": "MIT",
+      "notice": "album_dynamic/LICENSE-upstream.txt",
+      "adapter": "Native implementation; see per-component coverage and omissions",
+      "scope": "album_dynamic/README.md",
+      "redistributedInputs": [],
+      "extraAttribution": [],
+      "verification": [
+        "app::marketplace_browser::tests::sources_are_pinned_and_same_name_projects_are_not_collapsed",
+        "app::marketplace_capture::fictional_native_marketplace_capture_and_layout",
+        "app::album_dynamic::tests"
+      ]
+    },
+    {
+      "title": "text",
+      "repository": "spicetify/spicetify-themes",
+      "revision": "78a2b38413c2b4fb64b44ffeab2bc41b04dd11ce",
+      "source": "https://github.com/spicetify/spicetify-themes/tree/78a2b38413c2b4fb64b44ffeab2bc41b04dd11ce/text",
+      "creators": "darkthemer",
+      "license": "MIT",
+      "notice": "marketplace/LICENSE",
+      "adapter": "Native implementation; see per-component coverage and omissions",
+      "scope": "marketplace/CATALOG.md",
+      "redistributedInputs": [
+        "marketplace/text/color.ini",
+        "expressive/text/color.ini",
+        "expressive/text/README.md"
+      ],
+      "extraAttribution": [],
+      "verification": [
+        "app::marketplace_browser::tests::sources_are_pinned_and_same_name_projects_are_not_collapsed",
+        "app::marketplace_capture::fictional_native_marketplace_capture_and_layout",
+        "themes::catalog::tests"
+      ]
+    },
+    {
+      "title": "Turntable",
+      "repository": "spicetify/spicetify-themes",
+      "revision": "78a2b38413c2b4fb64b44ffeab2bc41b04dd11ce",
+      "source": "https://github.com/spicetify/spicetify-themes/tree/78a2b38413c2b4fb64b44ffeab2bc41b04dd11ce/Turntable",
+      "creators": "Grason Chan",
+      "license": "MIT",
+      "notice": "marketplace/LICENSE",
+      "adapter": "Native implementation; see per-component coverage and omissions",
+      "scope": "marketplace/CATALOG.md",
+      "redistributedInputs": [
+        "marketplace/Turntable/color.ini",
+        "drastic/Turntable/color.ini"
+      ],
+      "extraAttribution": [],
+      "verification": [
+        "app::marketplace_browser::tests::sources_are_pinned_and_same_name_projects_are_not_collapsed",
+        "app::marketplace_capture::fictional_native_marketplace_capture_and_layout",
+        "themes::catalog::tests"
+      ]
+    },
+    {
+      "title": "Dribbblish",
+      "repository": "spicetify/spicetify-themes",
+      "revision": "78a2b38413c2b4fb64b44ffeab2bc41b04dd11ce",
+      "source": "https://github.com/spicetify/spicetify-themes/tree/78a2b38413c2b4fb64b44ffeab2bc41b04dd11ce/Dribbblish",
+      "creators": "khanhas, harbassan",
+      "license": "MIT",
+      "notice": "marketplace/LICENSE",
+      "adapter": "Native implementation; see per-component coverage and omissions",
+      "scope": "marketplace/CATALOG.md",
+      "redistributedInputs": [
+        "marketplace/Dribbblish/color.ini",
+        "drastic/Dribbblish/color.ini"
+      ],
+      "extraAttribution": [],
+      "verification": [
+        "app::marketplace_browser::tests::sources_are_pinned_and_same_name_projects_are_not_collapsed",
+        "app::marketplace_capture::fictional_native_marketplace_capture_and_layout",
+        "themes::catalog::tests"
+      ]
+    },
+    {
+      "title": "Flow",
+      "repository": "spicetify/spicetify-themes",
+      "revision": "78a2b38413c2b4fb64b44ffeab2bc41b04dd11ce",
+      "source": "https://github.com/spicetify/spicetify-themes/tree/78a2b38413c2b4fb64b44ffeab2bc41b04dd11ce/Flow",
+      "creators": "Ian Liao, Victoria Zhang, Yu Sung Lee, Alex Casieri",
+      "license": "MIT",
+      "notice": "marketplace/LICENSE",
+      "adapter": "Native implementation; see per-component coverage and omissions",
+      "scope": "marketplace/CATALOG.md",
+      "redistributedInputs": [
+        "marketplace/Flow/color.ini",
+        "drastic/Flow/color.ini"
+      ],
+      "extraAttribution": [],
+      "verification": [
+        "app::marketplace_browser::tests::sources_are_pinned_and_same_name_projects_are_not_collapsed",
+        "app::marketplace_capture::fictional_native_marketplace_capture_and_layout",
+        "themes::catalog::tests"
+      ]
+    },
+    {
+      "title": "StarryNight",
+      "repository": "spicetify/spicetify-themes",
+      "revision": "78a2b38413c2b4fb64b44ffeab2bc41b04dd11ce",
+      "source": "https://github.com/spicetify/spicetify-themes/tree/78a2b38413c2b4fb64b44ffeab2bc41b04dd11ce/StarryNight",
+      "creators": "Brandon Chen, Julissa Laignelet",
+      "license": "MIT",
+      "notice": "marketplace/LICENSE",
+      "adapter": "Native implementation; see per-component coverage and omissions",
+      "scope": "marketplace/CATALOG.md",
+      "redistributedInputs": [
+        "marketplace/StarryNight/color.ini",
+        "marketplace/StarryNight/README.md"
+      ],
+      "extraAttribution": [
+        "Shooting stars: Delroy Prithvi, 2021; see retained original permission in marketplace/StarryNight/README.md."
+      ],
+      "verification": [
+        "app::marketplace_browser::tests::sources_are_pinned_and_same_name_projects_are_not_collapsed",
+        "app::marketplace_capture::fictional_native_marketplace_capture_and_layout",
+        "themes::catalog::tests"
+      ]
+    },
+    {
+      "title": "BurntSienna",
+      "repository": "spicetify/spicetify-themes",
+      "revision": "78a2b38413c2b4fb64b44ffeab2bc41b04dd11ce",
+      "source": "https://github.com/spicetify/spicetify-themes/tree/78a2b38413c2b4fb64b44ffeab2bc41b04dd11ce/BurntSienna",
+      "creators": "pjaspinski",
+      "license": "MIT",
+      "notice": "marketplace/LICENSE",
+      "adapter": "Native implementation; see per-component coverage and omissions",
+      "scope": "marketplace/CATALOG.md",
+      "redistributedInputs": [
+        "marketplace/BurntSienna/color.ini",
+        "marketplace/BurntSienna/font/Montserrat.ttf",
+        "marketplace/BurntSienna/font/OFL.txt",
+        "marketplace/BurntSienna/README.md"
+      ],
+      "extraAttribution": [
+        "Unmodified Montserrat variable font; Google Fonts 26975696d3c3e450ebae6be2da3f2b86ad65500e. See marketplace/BurntSienna/font/OFL.txt and SOURCE.txt."
+      ],
+      "verification": [
+        "app::marketplace_browser::tests::sources_are_pinned_and_same_name_projects_are_not_collapsed",
+        "app::marketplace_capture::fictional_native_marketplace_capture_and_layout",
+        "themes::catalog::tests"
+      ]
+    },
+    {
+      "title": "Blossom",
+      "repository": "spicetify/spicetify-themes",
+      "revision": "78a2b38413c2b4fb64b44ffeab2bc41b04dd11ce",
+      "source": "https://github.com/spicetify/spicetify-themes/tree/78a2b38413c2b4fb64b44ffeab2bc41b04dd11ce/Blossom",
+      "creators": "Robatortas",
+      "license": "MIT",
+      "notice": "marketplace/LICENSE",
+      "adapter": "Native implementation; see per-component coverage and omissions",
+      "scope": "marketplace/CATALOG.md",
+      "redistributedInputs": [
+        "marketplace/Blossom/color.ini"
+      ],
+      "extraAttribution": [],
+      "verification": [
+        "app::marketplace_browser::tests::sources_are_pinned_and_same_name_projects_are_not_collapsed",
+        "themes::catalog::tests"
+      ]
+    },
+    {
+      "title": "Default",
+      "repository": "spicetify/spicetify-themes",
+      "revision": "78a2b38413c2b4fb64b44ffeab2bc41b04dd11ce",
+      "source": "https://github.com/spicetify/spicetify-themes/tree/78a2b38413c2b4fb64b44ffeab2bc41b04dd11ce/Default",
+      "creators": "Blacksuan19",
+      "license": "MIT",
+      "notice": "marketplace/LICENSE",
+      "adapter": "Upstream Ocean palette; no layout port",
+      "scope": "marketplace/CATALOG.md",
+      "redistributedInputs": [
+        "marketplace/Default/color.ini"
+      ],
+      "extraAttribution": [],
+      "verification": [
+        "app::marketplace_browser::tests::sources_are_pinned_and_same_name_projects_are_not_collapsed",
+        "themes::catalog::tests"
+      ]
+    },
+    {
+      "title": "Dreary",
+      "repository": "spicetify/spicetify-themes",
+      "revision": "78a2b38413c2b4fb64b44ffeab2bc41b04dd11ce",
+      "source": "https://github.com/spicetify/spicetify-themes/tree/78a2b38413c2b4fb64b44ffeab2bc41b04dd11ce/Dreary",
+      "creators": "CharlieS1103",
+      "license": "MIT",
+      "notice": "marketplace/LICENSE",
+      "adapter": "Native implementation; see per-component coverage and omissions",
+      "scope": "marketplace/CATALOG.md",
+      "redistributedInputs": [
+        "marketplace/Dreary/color.ini"
+      ],
+      "extraAttribution": [],
+      "verification": [
+        "app::marketplace_browser::tests::sources_are_pinned_and_same_name_projects_are_not_collapsed",
+        "themes::catalog::tests"
+      ]
+    },
+    {
+      "title": "Matte",
+      "repository": "spicetify/spicetify-themes",
+      "revision": "78a2b38413c2b4fb64b44ffeab2bc41b04dd11ce",
+      "source": "https://github.com/spicetify/spicetify-themes/tree/78a2b38413c2b4fb64b44ffeab2bc41b04dd11ce/Matte",
+      "creators": "darkthemer",
+      "license": "MIT",
+      "notice": "marketplace/LICENSE",
+      "adapter": "Native implementation; see per-component coverage and omissions",
+      "scope": "marketplace/CATALOG.md",
+      "redistributedInputs": [
+        "marketplace/Matte/color.ini"
+      ],
+      "extraAttribution": [],
+      "verification": [
+        "app::marketplace_browser::tests::sources_are_pinned_and_same_name_projects_are_not_collapsed",
+        "themes::catalog::tests"
+      ]
+    },
+    {
+      "title": "Onepunch",
+      "repository": "spicetify/spicetify-themes",
+      "revision": "78a2b38413c2b4fb64b44ffeab2bc41b04dd11ce",
+      "source": "https://github.com/spicetify/spicetify-themes/tree/78a2b38413c2b4fb64b44ffeab2bc41b04dd11ce/Onepunch",
+      "creators": "okarin001",
+      "license": "MIT",
+      "notice": "marketplace/LICENSE",
+      "adapter": "Native implementation; see per-component coverage and omissions",
+      "scope": "marketplace/CATALOG.md",
+      "redistributedInputs": [
+        "marketplace/Onepunch/color.ini"
+      ],
+      "extraAttribution": [],
+      "verification": [
+        "app::marketplace_browser::tests::sources_are_pinned_and_same_name_projects_are_not_collapsed",
+        "themes::catalog::tests"
+      ]
+    },
+    {
+      "title": "SharkBlue",
+      "repository": "spicetify/spicetify-themes",
+      "revision": "78a2b38413c2b4fb64b44ffeab2bc41b04dd11ce",
+      "source": "https://github.com/spicetify/spicetify-themes/tree/78a2b38413c2b4fb64b44ffeab2bc41b04dd11ce/SharkBlue",
+      "creators": "Mr Biscuit",
+      "license": "MIT",
+      "notice": "marketplace/LICENSE",
+      "adapter": "Native implementation; see per-component coverage and omissions",
+      "scope": "marketplace/CATALOG.md",
+      "redistributedInputs": [
+        "marketplace/SharkBlue/color.ini"
+      ],
+      "extraAttribution": [],
+      "verification": [
+        "app::marketplace_browser::tests::sources_are_pinned_and_same_name_projects_are_not_collapsed",
+        "themes::catalog::tests"
+      ]
+    },
+    {
+      "title": "Sleek",
+      "repository": "spicetify/spicetify-themes",
+      "revision": "78a2b38413c2b4fb64b44ffeab2bc41b04dd11ce",
+      "source": "https://github.com/spicetify/spicetify-themes/tree/78a2b38413c2b4fb64b44ffeab2bc41b04dd11ce/Sleek",
+      "creators": "harbassan",
+      "license": "MIT",
+      "notice": "marketplace/LICENSE",
+      "adapter": "Native implementation; see per-component coverage and omissions",
+      "scope": "marketplace/CATALOG.md",
+      "redistributedInputs": [
+        "marketplace/Sleek/color.ini"
+      ],
+      "extraAttribution": [],
+      "verification": [
+        "app::marketplace_browser::tests::sources_are_pinned_and_same_name_projects_are_not_collapsed",
+        "themes::catalog::tests"
+      ]
+    }
+  ]
+}

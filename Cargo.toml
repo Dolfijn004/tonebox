@@ -1,10 +1,11 @@
 [package]
 name = "tonebox"
-version = "0.1.35"
+version = "0.1.36"
 edition = "2024"
 
 [dependencies]
 dirs = "7.0.0"
+getrandom = "0.4.3"
 # Already part of egui's text stack: used to see which installed font has a character.
 skrifa = "0.49"
 eframe = { version = "0.38.0", default-features = false, features = ["accesskit", "clipboard", "default_fonts", "links", "glow"] }
