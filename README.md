@@ -1,135 +1,267 @@
-# Tonebox
+<h1 align="center">Tonebox</h1>
 
 <p align="center">
-  <img src="assets/tonebox-512.png" alt="Tonebox Logo" width="112" />
+  <img src="assets/tonebox-512.png" alt="Tonebox logo" width="128" />
 </p>
 
-A light, fast desktop music player for **Windows** and **Linux**, written in Rust (`eframe` / `egui`). Tonebox is the native window you use; your music still plays through **Spotify's own desktop app**, signed in with **your own account**. Tonebox keeps that app hidden and lean in the background and controls it seamlessly via Spicetify.
+<p align="center">
+  <strong>A light, fast desktop music player for Windows and Linux.</strong><br />
+  Tonebox draws the window. Spotify does the playing, hidden in the background where it can't redecorate.
+</p>
 
-> Tonebox is not made by or affiliated with Spotify. Everything Spotify does stays as it is: your account, your library, and (on a free account) its ads, which play as usual.
+<p align="center">
+  <a href="https://github.com/GekkeTovie/tonebox/releases/latest"><img src="https://img.shields.io/github/v/release/GekkeTovie/tonebox?style=for-the-badge&label=release&color=1DB954&labelColor=121212" alt="Latest release" /></a>
+  <a href="LICENSE"><img src="https://img.shields.io/github/license/GekkeTovie/tonebox?style=for-the-badge&color=1DB954&labelColor=121212" alt="MIT license" /></a>
+  <img src="https://img.shields.io/badge/platforms-Windows%20%7C%20Linux-1DB954?style=for-the-badge&labelColor=121212" alt="Windows and Linux" />
+  <img src="https://img.shields.io/badge/Rust-edition%202024-1DB954?style=for-the-badge&logo=rust&logoColor=white&labelColor=121212" alt="Written in Rust, edition 2024" />
+</p>
 
-**Full step-by-step install guide for Windows & Linux:** [INSTALLATION.md](INSTALLATION.md)
+<p align="center">
+  <a href="#screenshots">Screenshots</a> ·
+  <a href="#features">Features</a> ·
+  <a href="#installation">Install</a> ·
+  <a href="#themes">Themes &amp; CSS</a> ·
+  <a href="INSTALLATION.md">Install guide</a> ·
+  <a href="AGENTS.md">Theme &amp; script guide</a>
+</p>
 
----
-
-## Highlights
-
-- **[Discord Rich Presence](docs/discord-rich-presence.md)** (opt-in): show a public track, artists, album, cover or Spotify portrait, and a live timer. Friends can open the song in Spotify or get ToneBox from GitHub. Requires Discord desktop and a configured ToneBox application ID.
-
-- **Ultra-Light Footprint**: ~14 MB RAM and ~1–3% CPU for Tonebox itself, while keeping Spotify's hidden background engine trimmed and undrawn (~32–37 MB RAM instead of hundreds of MB).
-- **Spicetify Themes & Extensions**: Reads your Spicetify themes (colors, fonts, `user.css`), supports live theme switching, and keeps Spicetify extensions running inside Spotify's engine. The **Extensions** page groups every known extension by what it needs, explains each one in English, and shows its real state: a name Spotify or the Marketplace lists without a file shows **Install** instead of a dead row, and an installed extension has **Remove**. Tonebox runs `spicetify apply` itself after such a change, and after a Tonebox update when Spotify's Spicetify patch is stale or broken. Spotify uses the change the next time it starts; Tonebox does not restart it by itself. WebNowPlaying gets Tonebox's own small adapter, because the one Spicetify ships retries in a tight loop and seeks to the wrong place. A Marketplace extension such as an adblocker is installed only when you press Install yourself.
-- **Built-in log reporter (Craft Anything's Logging, `0.1.4+`)**: Tonebox writes a rotating runtime log (`%APPDATA%\tonebox\tonebox.log`, or `~/.config/tonebox/tonebox.log` on Linux) and a crash log (`tonebox-crash.log`) next to it. In the top bar, the bug icon opens **Send Logs & Report Issue**, which collects the runtime log, your settings, your Spicetify config and Windows' own crash events, removes private data (user names, tokens, e-mail addresses, IP addresses), and sends one GitHub Issue that an AI agent can work from (`tonebox-issue-v1`). Its **Inspect Logs** tab and **Open log file** button open the runtime log directly.
-- **Lyrics (`0.1.5+`)**: A microphone button appears in the player bar, between the repeat button and the queue and volume controls, only when Spotify can show lyrics: a lyrics extension is enabled in Spicetify's config and its file is really there, or the account is Premium. It opens the lyrics of the song that plays, read from Spotify's own lyrics service. When nothing plays, or Spotify has no lyrics for that song, the page says so in one line; otherwise the button is not shown at all.
-- **Custom CSS & JavaScript (`</>` button)**: Built-in editor for your own styles and scripts stored in `%APPDATA%\tonebox` (Windows) or `~/.config/tonebox` (Linux), with an AI-agent guide in [AGENTS.md](AGENTS.md).
-- **Playlist tools & recommendations**: Playlists show a **Recommended for this playlist** section at the bottom with a short reason per song and **Add to queue** / **Add to playlist** actions. It uses Spotify's playlist suggestions, artist overlap, song length and optional audio analysis (tempo and honest loudness/key proxies), and tells you when audio data was missing. Playlists also have sort and filter controls, a name prompt, duplicate, and a page menu; queue rows support drag reorder and Clear queue.
-- **Built-in GitHub Releases Updater (`v0.1.1+`)**: Checks `GekkeTovie/tonebox` Releases on startup (or manually under **Spicetify → Tonebox updates**), verifies the companion `.sha256` checksum, and launches the official **`Tonebox-Setup-<version>.exe`** installer so all your settings, themes, and scripts are preserved.
-- **TovieIT | Social Rejects Launcher Support**: Can also be installed, updated, and launched directly from the [TovieIT | Social Rejects Launcher](https://github.com/GekkeTovie/tovieit-social-rejects-launcher) (which always invokes the official Tonebox Setup installer).
-- **Zero-Admin Windows Installer & Uninstaller**: Custom Rust GUI installer (`installer/`) with silent scripting support (`--silent`, `--no-desktop`, `--uninstall`) and proper **Windows Settings → Apps** registration.
-
----
-
-## Measured Resource Usage
-
-Measured on Windows 11 while a song plays, as a share of one CPU core:
-
-| Process | Tonebox window open | Tonebox minimized |
-|---|---|---|
-| **Tonebox** | ~3% CPU, ~14 MB RAM | ~1% CPU, ~14 MB RAM |
-| **Spotify engine (all processes)** | ~5–8% CPU, ~37 MB RAM | ~5% CPU, ~32 MB RAM |
+> [!NOTE]
+> **Tonebox is not made by or affiliated with Spotify.** Your account, your library, your playlists and, on a free account, Spotify's ads all stay exactly as they are. The engine does the playing; Tonebox takes the credit for the interior design.
 
 ---
 
-## Requirements
+<a id="contents"></a>
+## Contents
 
-- **OS**: Windows 10/11 (64-bit), or Linux x86-64 (X11/Wayland, built from source via `install-linux.sh`)
-- **Spotify Account**: Tonebox plays through your own Spotify account
-- **Spotify Desktop App & [Spicetify](https://spicetify.app)**: Tonebox reads and controls the player through Spicetify. On Windows, `Tonebox-Setup` installs Spotify's normal desktop app (the Microsoft Store version cannot be patched), Spicetify, its patch on Spotify and the Spicetify Marketplace before Tonebox first opens. Tonebox does the same by itself if it is started without that setup, and skips whatever is already there.
+- [✨ Highlights](#highlights)
+- [📸 Screenshots](#screenshots)
+- [🎧 Features](#features)
+- [🚀 Installation](#installation)
+- [🎨 Themes, Custom CSS & Extensions](#themes)
+- [🔄 Updates & Releases](#updates)
+- [🩺 Logs & Reporting](#logs)
+- [⌨️ Shortcuts & CLI](#shortcuts)
+- [🛠️ Building from Source](#build)
+- [🗂️ Project Structure](#structure)
+- [🙌 Contributors](#contributors)
+- [📜 License](#license)
 
 ---
 
-## Installation
+<a id="highlights"></a>
+## ✨ Highlights
 
-### Windows (Recommended)
-1. Download **`Tonebox-Setup-<version>.exe`** (and optionally its `.sha256` file) from [GitHub Releases](https://github.com/GekkeTovie/tonebox/releases/latest) — or install directly via the [TovieIT | Social Rejects Launcher](https://github.com/GekkeTovie/tovieit-social-rejects-launcher).
-2. Run `Tonebox-Setup-<version>.exe`. Because the installer isn't code-signed yet, Windows SmartScreen may show *"Windows protected your PC"* — choose **More info → Run anyway** (you can verify SHA-256 first with `Get-FileHash .\Tonebox-Setup-<version>.exe -Algorithm SHA256`).
-3. Choose whether to add a Desktop shortcut (a Start Menu shortcut is always created) and click **Install**. Installs per-user into `%LOCALAPPDATA%\Programs\Tonebox` with no admin prompt.
+- **One Spotify-style top bar (`v0.1.38+`)** — the title bar and toolbar are now one 64 px panel. The Tonebox logo scales with the bar height (28 px in that 64 px bar), back/forward sit next to it, Home and the round search field stay centered on the window axis, and the controls live on the right. Below 900 px window width the report icon steps aside so Home + Search keep their room.
+- **Small enough to forget it's there** — about **14 MB RAM** and a few percent of one core for Tonebox itself. The hidden Spotify engine is kept trimmed around **32–37 MB**. Spotify still uses more RAM to show a single album cover.
+- **Looks that come from somewhere** — built-in themes plus reviewed **Marketplace theme ports** with native layouts, not a remote web page in a trench coat. 114 original colour schemes, 23 local Marketplace matches, and your own `custom.css` on top of all of it.
+- **Your CSS and JavaScript, live** — edit `custom.css` or `custom.js` on the Customize page or straight from disk. Tonebox picks changes up within about 1.5 seconds without a restart.
+- **Updates that check the checksum** — Tonebox asks GitHub Releases, verifies the `.sha256`, and hands the official setup a silent `--silent --launch`. Your settings, themes and scripts stay put.
+- **No admin prompt** — the Windows installer runs per-user. On Linux one script builds Tonebox from source and installs it for your user only.
+- **Everything around the music** — library, queue, playlists, lyrics, search, extensions, Discord presence, sleep timer, A–B loop, mini player, equaliser, listening stats and a full-screen Now Playing view.
 
-### Updating & Uninstalling (Windows)
-- **Automatic in-app update**: When a newer GitHub release is available, Tonebox shows an **Update** pill in the top bar (and in **Spicetify → Tonebox updates**). Clicking **Download & Run Setup** downloads the new installer, verifies SHA-256, shows a short "Updating Tonebox…" notice, then runs the installer silently in the background and restarts Tonebox by itself while keeping your settings. The player starts again automatically; if the first start fails, Tonebox repairs Spicetify or restarts the engine once.
-- **Manual update**: Download and run a newer `Tonebox-Setup-<version>.exe` over the existing install.
-- **Uninstall**: **Settings → Apps → Installed apps → Tonebox → Uninstall** (asks whether to keep `%APPDATA%\tonebox` settings; Spotify and Spicetify stay untouched).
-- **Scripted / silent install**:
-  ```powershell
-  Tonebox-Setup-<version>.exe --silent                 # Start-menu + desktop shortcut
-  Tonebox-Setup-<version>.exe --silent --no-desktop    # Start-menu shortcut only
-  "%LOCALAPPDATA%\Programs\Tonebox\Uninstall Tonebox.exe" --uninstall --silent
-  ```
+---
 
-### Linux (Build from Source)
-Download the release source archive (or `git clone https://github.com/GekkeTovie/tonebox.git`) and run:
+<a id="screenshots"></a>
+## 📸 Screenshots
+
+All screenshots come from the release build in an isolated profile, with the engine off. Even our screenshots don't get to skip the **Start the player** button.
+
+![Tonebox with the single Spotify-style top bar](docs/topbar/default-1280.png)
+
+| Marketplace theme · Flow (Ocean) | Own CSS · Midnight Rose |
+| --- | --- |
+| ![Tonebox with the Flow marketplace theme](docs/topbar/marketplace-flow-1280.png) | ![Tonebox with own custom.css colours](docs/topbar/custom-css-1280.png) |
+
+<p align="center">
+  <img src="docs/topbar/default-800.png" alt="Tonebox at 800 px wide: the top bar keeps Home and Search centered" width="70%" />
+  <br />
+  <sub>Narrow window (800 px): the logo shrinks with the bar and the report icon makes room for Home + Search.</sub>
+</p>
+
+---
+
+<a id="features"></a>
+## 🎧 Features
+
+| Area | What it does |
+| --- | --- |
+| **Top bar** | One 64 px bar with the scaled Tonebox logo, back/forward, Home, search, connection dot (hover it for RAM use), **Make it yours** sliders, Scripts menu when your `custom.js` adds buttons, reporter bug, `</>` Customize, avatar, update pill and the window controls. |
+| **Library & pages** | Your library on the left; Home, Search, playlists, albums, artists, Liked Songs, queue and track tables in the main view. Right panel shows Now Playing or the queue. |
+| **Queue** | Drag to reorder rows, clear the queue, jump to what is playing and open the song menu. |
+| **Playlists & recommendations** | Sort, filter, rename, duplicate and manage playlists. A **Recommended for this playlist** section explains each suggestion and offers **Add to queue** / **Add to playlist**. |
+| **Lyrics** | Reads lyrics from Spotify's own service when a lyrics extension or Premium makes them available; a pop-out lyrics window keeps them on screen. |
+| **Equaliser & Spotify settings** | Six-band equaliser with presets and your own presets, plus stream quality, volume normalisation, crossfade and autoplay. On the free plan Spotify's ads stay untouched — Tonebox never skips, mutes or hides them. |
+| **Extra tools** | Sleep timer and song reminder, A–B loop, always-on-top mini player, full-screen Now Playing, listening stats and a themeable Customize page for CSS/JS. |
+| **Discord Rich Presence** | Optional **Share on Discord** card with the real track, artists, album, cover, progress and public buttons. Off by default; see [docs/discord-rich-presence.md](docs/discord-rich-presence.md). |
+| **Extensions page** | Groups known Spicetify extensions by what they need, shows whether the file is really there, and installs, updates, switches or removes them. Tonebox installs only the extension you press **Install** on yourself. |
+| **Reporter** | The bug icon opens **Send Logs & Report Issue**: runtime log, settings, Spicetify config and Windows crash events, with private data redacted, in one GitHub issue. **Inspect Logs** and **Open log file** sit next to it. |
+| **Updater** | Checks GitHub Releases, shows an **Update v…** pill when something newer exists, verifies SHA-256 and runs the official Tonebox Setup. |
+
+---
+
+<a id="installation"></a>
+## 🚀 Installation
+
+| Platform | How | What happens |
+| --- | --- | --- |
+| **Windows 10/11** (64-bit) | [`Tonebox-Setup-<version>.exe`](https://github.com/GekkeTovie/tonebox/releases/latest) | Per-user install, no admin prompt. Setup adds Spotify's normal desktop app, Spicetify, its patch and the Marketplace when they are missing. |
+| **Linux** (x86-64, X11/Wayland) | `bash install-linux.sh` from the tagged source | Builds from source and installs Tonebox, its menu entry and icon for your user. Needs Spotify and Spicetify from your distribution. |
+
+> [!WARNING]
+> **Windows SmartScreen may say "Windows protected your PC".** The setup is not code-signed yet. Choose **More info → Run anyway** — or check the file first against the release's `.sha256`:
+>
+> ```powershell
+> Get-FileHash .\Tonebox-Setup-<version>.exe -Algorithm SHA256
+> ```
+
+**Windows in short:** download the latest `Tonebox-Setup-<version>.exe` and its `.sha256`, run the setup, pick Desktop shortcut and "Open Tonebox when it's done", and click **Install**. The first start launches Spotify hidden in the background and connects to it. Updates are handled by the in-app **Update** pill, or by running a newer setup over the old one.
+
+**Linux in short:**
+
 ```bash
+git clone https://github.com/GekkeTovie/tonebox.git
+cd tonebox
 bash install-linux.sh
 ```
-See [INSTALLATION.md](INSTALLATION.md#linux) for Arch, Debian/Ubuntu, Fedora, and openSUSE details.
+
+The script offers to install missing build tools and Rust, builds the release binary, installs `~/.local/bin/tonebox`, a desktop entry and an icon, and registers the `tonebox:` link handler without replacing another handler. `--yes`, `--help` and `--uninstall` are supported.
+
+Full details, silent install flags, uninstall steps and Linux notes live in **[INSTALLATION.md](INSTALLATION.md)**.
 
 ---
 
-## Make It Yours (Themes, Custom CSS & JS)
+<a id="themes"></a>
+## 🎨 Themes, Custom CSS & Extensions
 
-- Open **Make it yours → Browse Marketplace themes** for native layouts and 114 original colour schemes. The searchable offline snapshot distinguishes 23 local matches (including one palette-only) from 253 source-only listings. Spotify web HTML/JS is not executed. See the [complete compatibility matrix and original credits](themes/marketplace/CATALOG.md).
+- **Built-in themes** — pick one under **Make it yours → Theme** or on the Spicetify page. Tonebox can also follow your active Spicetify theme and colour scheme.
+- **Marketplace themes** — 276 catalog cards in the offline snapshot; **23 native local ports** (with layouts, not just colours) and 114 colour schemes bundled. Spotify web HTML/JS is never executed. See the [compatibility catalog](themes/marketplace/CATALOG.md) for coverage and original credits.
+- **Custom CSS (`custom.css`)** — colour tokens, fonts and zoom on top of any theme. The top bar is painted with `sidebar` / `.Root__top-container`, so your colours reach the merged bar too. Unsupported layout rules show up under **Not used** instead of quietly doing nothing.
+- **Custom JavaScript (`custom.js`)** — runs inside Spotify's hidden engine with the full `Spicetify` object and the small `Tonebox` API (`notify`, buttons, song menu items, `setColor`, …). It has access to your Spotify account, so it stays off until you switch on **Run my script**.
+- **Extensions** — the Extensions page shows real state: a name without a file reads **Install**, an installed extension has **Remove**, and updates are marked. WebNowPlaying gets Tonebox's own adapter.
 
-- Tonebox automatically follows your active Spicetify theme or lets you pick any installed theme & scheme inside Tonebox.
-- Click the **`</>`** icon in the top bar to edit custom CSS and JavaScript stored in `%APPDATA%\tonebox` (`~/.config/tonebox` on Linux).
-- Want an AI agent to craft a custom theme or script? Point it at [`AGENTS.md`](AGENTS.md) (a copy is also placed in your settings folder).
+Your files live in `%APPDATA%\tonebox` on Windows and `~/.config/tonebox` on Linux. For themes, scripts and the `Tonebox` API, read **[AGENTS.md](AGENTS.md)**.
+
+<details>
+<summary><strong>🗺️ Native Marketplace theme ports at a glance</strong></summary>
+
+Bundled locally (23): Blossom, BurntSienna, Default, Dribbblish, Dribbblish Dynamic, Dreary, Flow, Frutiger Aero, Matte, mcloud, Mirage, Onepunch, PioneerVFD, Retrograde, Rhythia, SharkBlue, Sleek, StarryNight, Terminal, text, Turntable, Winamp Classic, Ziro.
+
+Themes such as Flow, StarryNight and mcloud keep their side-docked or floating layouts, adapted to the native window. Palette-only ports change colours and leave the layout alone. The remaining catalog entries stay listed as source-only; Tonebox does not download or run their scripts.
+
+</details>
 
 ---
 
-## Building from Source
+<a id="updates"></a>
+## 🔄 Updates & Releases
 
-Requires [Rust](https://rustup.rs) (edition 2024) with the MSVC toolchain on Windows:
+Tonebox checks `GekkeTovie/tonebox` Releases on startup (at most every six hours) and manually under **Spicetify → Tonebox updates**. When a newer version exists, an **Update vX.Y.Z** pill appears in the top bar.
+
+1. **Download & Run Setup** fetches the release's `Tonebox-Setup-<version>.exe` and its `.sha256` companion.
+2. The SHA-256 is verified first. A missing, malformed or mismatched checksum stops the update before any installer runs.
+3. The setup runs silently with `--silent --launch`, closes the old Tonebox once the new copy is ready and reopens it with your settings, themes and scripts intact.
+4. After an update Tonebox refreshes Spicetify only when its patch is stale or broken; otherwise the player starts straight away.
+
+Release assets are the Windows installer plus its checksum file. Linux builds from the tagged source with `install-linux.sh`. The latest notes are in [v0.1.38](https://github.com/GekkeTovie/tonebox/releases/tag/v0.1.38) and [docs/release-0.1.38.md](docs/release-0.1.38.md). Release notes are in English and detailed enough that the updater itself can show them.
+
+---
+
+<a id="logs"></a>
+## 🩺 Logs & Reporting
+
+Runtime logs go to `%APPDATA%\tonebox\tonebox.log` on Windows or `~/.config/tonebox/tonebox.log` on Linux, with `tonebox-crash.log` beside it.
+
+Click the **bug icon** in the top bar to open **Send Logs & Report Issue**. It collects the runtime log, settings, Spicetify config and Windows crash events, removes private data such as usernames, tokens, e-mail addresses and IP addresses, and drafts one GitHub issue (`tonebox-issue-v1`) that an agent can work from. The **Inspect Logs** tab and **Open log file** button show the runtime log directly. In windows narrower than 900 px the bug icon hides to keep Home + Search readable — widen the window or open the report page another way.
+
+The reporter needs a GitHub login once. It uses `github_token` in `log-reporter.json` (or `relay_url` and `relay_secret` for a relay), then the GitHub CLI login, then a pre-filled GitHub form in your browser. Keep tokens out of this repository: that file is read at runtime and never built into the program.
+
+---
+
+<a id="shortcuts"></a>
+## ⌨️ Shortcuts & CLI
+
+<details>
+<summary><strong>⌨️ Keyboard shortcuts</strong></summary>
+
+| Keys | Action |
+| --- | --- |
+| `Space` | Play / pause |
+| `Ctrl+→` / `Ctrl+←` | Next / previous track |
+| `Ctrl+↑` / `Ctrl+↓` | Volume up / down |
+| `Shift+→` / `Shift+←` | Seek forward / back |
+| `Ctrl+S` / `Ctrl+R` | Shuffle / repeat |
+| `Ctrl+K` or `Ctrl+L` | Search |
+| `Alt+←` / `Alt+→` | Back / forward in Tonebox |
+| `Alt+Shift+B` | Heart the current song |
+| `Alt+Shift+H` | Home |
+| `Alt+Shift+S` | Liked Songs |
+| `Alt+Shift+Q` | Queue |
+| `Alt+Shift+R` | Toggle the right panel |
+| `Alt+Shift+L` | Toggle Your Library |
+| `Alt+A` / `Alt+B` / `Alt+X` | Set A / set B / clear the A–B loop |
+| `↑` / `↓` | Move the selection on a page |
+| `Enter` | Play the selected song |
+| `Delete` / `Backspace` | Remove the selected song from its playlist |
+| `Ctrl+C` | Copy the selected song's link |
+| `Ctrl+N` | New playlist |
+| `Escape` | Leave full screen, then clear the selection |
+
+</details>
+
+<details>
+<summary><strong>🧪 Command-line flags and environment variables</strong></summary>
+
+The flags below are mostly for screenshots and development. Running `tonebox` with no arguments is the normal way.
+
+| Flag | Effect |
+| --- | --- |
+| `--screenshot <file.png>` | Captures the window and exits cleanly. |
+| `--size <WxH>` | Sets the initial window size (used with `--screenshot`). |
+| `--open <spotify:uri>` | Opens a Spotify page directly. |
+| `--page <name>` | Opens a view: `spicetify`, `extensions`, `search`, `customize`, `report` (or `logs`), `lyrics`, `stats`, `settings`, `queue`, or a `spotify:` URI. |
+| `--search <text>` | Starts on Search with that query. |
+| `--panel` | Opens **Make it yours** at start. |
+| `--panel-scroll <n>` | Scrolls the panel list `n` rows down (used with `--screenshot`). |
+| `TONEBOX_TRACE=1` | Prints start-up timing trace. |
+| `TONEBOX_THEME=<name>` | Draws one built-in theme without saving it. |
+| `TONEBOX_NO_CAP=1` | Disables the engine memory cap. |
+| `TONEBOX_NO_MINIMIZE=1` | Prevents keeping the hidden Spotify window minimized. |
+| `TONEBOX_SHOT_POPOUT=WxH` | Photographs the small lyrics window instead of the main window. |
+| `TONEBOX_SHOT_FRAME=<n>` | Photographs frame `n` (used with `--screenshot`). |
+| `TONEBOX_FRAME_LOG=<file>` | Writes per-frame timing for the lyrics page. |
+| `TONEBOX_DISCORD_APP_ID` | Build-time override for the Discord application ID. |
+
+The installer has its own preview flag: `Tonebox-Setup.exe --screenshot page.png --page welcome|working|done|failed`, plus `--check`, `--silent`, `--no-desktop` and `--uninstall`.
+
+</details>
+
+---
+
+<a id="build"></a>
+## 🛠️ Building from Source
+
+Requires [Rust](https://rustup.rs) (edition 2024). On Windows use the MSVC toolchain (Visual Studio Build Tools).
 
 ```powershell
-# Run unit tests (updater SemVer/SHA-256, custom CSS/JS, font fallback)
+# Run the tests
 cargo test
 
-# Build Tonebox binary (target\release\tonebox.exe)
+# Build Tonebox (target\release\tonebox.exe)
 cargo build --release
 
-# Build Tonebox + self-contained Windows Setup installer (dist\Tonebox-Setup-<version>.exe + .sha256)
+# Build Tonebox and the self-contained Windows setup (dist\Tonebox-Setup-<version>.exe + .sha256)
 powershell -ExecutionPolicy Bypass -File build-installer.ps1
 ```
 
-### Useful CLI Flags & Environment Variables
-- `--screenshot <file.png>` — captures the window and exits cleanly
-- `--size <WxH>` — sets the initial window size (used with `--screenshot`)
-- `--open <spotify:uri>` — opens a Spotify page directly
-- `--page <spicetify|extensions|search|customize|report|lyrics|stats|settings|queue|spotify:uri>` — opens directly on a specific view (`logs` and `spotify:` URIs are also accepted)
-- `--search <text>` — starts on the search page with that query
-- `--panel` — opens the **Make it yours** panel at start
-- `--panel-scroll <n>` — starts the panel list `n` rows down (used with `--screenshot`)
-- `TONEBOX_TRACE=1` — prints startup timing trace
-- `TONEBOX_THEME=<id>` — draws one built-in theme without saving it
-- `TONEBOX_NO_CAP=1` — disables the engine memory cap
-- `TONEBOX_NO_MINIMIZE=1` — prevents keeping the hidden Spotify window minimized
-- `TONEBOX_SHOT_POPOUT=WxH` — photographs the small lyrics window instead of the main window (`--screenshot`)
-- `TONEBOX_SHOT_FRAME=<n>` — photographs frame `n` (`--screenshot`)
-- `TONEBOX_FRAME_LOG=<file>` — writes per-frame timing for the lyrics page
-- Installer preview: `Tonebox-Setup.exe --screenshot page.png --page welcome|working|done|failed`
+On Linux, `cargo build --release` produces `target/release/tonebox`; `install-linux.sh` runs the same build and installs the result for your user.
 
 ---
 
-## Sending logs to GitHub
+<a id="structure"></a>
+## 🗂️ Project Structure
 
-The bug icon in the top bar opens the reporter. It needs a GitHub login once; it uses the first one it finds:
-
-1. `github_token` in `%APPDATA%\tonebox\log-reporter.json` (Windows) or `~/.config/tonebox/log-reporter.json` (Linux).
-2. The GitHub CLI: run `gh auth login` once, and Tonebox reuses that login (this is what this PC uses).
-3. A relay URL in the same file (`relay_url`, and `relay_secret`) for a machine without a login.
-4. Otherwise it opens a pre-filled GitHub form in your browser.
-
-That file also holds `repo` (default `GekkeTovie/tonebox`), `mode` (`auto`, `gh`, `token`, `relay` or `browser`) and `labels_csv`. Keep the token out of this repository: it is read from that file at run time and is never built into the program.
-
-## Project Structure
+<details>
+<summary><strong>Show the source tree</strong></summary>
 
 - `src/main.rs` & `src/app.rs` — Window lifecycle, app state, event pump, shortcuts and update dialog. `src/recommend.rs` holds the explainable playlist recommendation scoring and tests.
 - `src/app/*.rs` — Native views: `home`, `library`, `collection` (playlists, albums, artists, Liked Songs and search), `player_bar`, `lyrics`, `audio` (Spotify settings), `equalizer`, `extensions`, `spicetify_page`, `customize`, `panel` (Make it yours) and `dialogs`.
@@ -146,13 +278,17 @@ That file also holds `repo` (default `GekkeTovie/tonebox`), `mode` (`auto`, `gh`
 - `installer/` (`installer/src/`) — Standalone Rust + egui Windows installer/uninstaller (`tonebox-setup`).
 - `install-linux.sh` — Interactive/scriptable Linux source builder & desktop installer.
 
+</details>
+
 ---
 
+<a id="contributors"></a>
 ## Contributors
 
 - **GekkeTovie** ([@GekkeTovie](https://github.com/GekkeTovie)) — creator and maintainer of Tonebox.
 - **Dolfijn004** ([@Dolfijn004](https://github.com/Dolfijn004)) — the single Spotify-style top bar and the logo that scales with the bar height.
 
+<a id="license"></a>
 ## License
 
 Licensed under the [MIT License](LICENSE).
