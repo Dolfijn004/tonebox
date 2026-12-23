@@ -354,6 +354,21 @@ impl Bridge {
             .expect("bridge thread");
         Bridge { tx, rx }
     }
+    /// A bridge that never connects to Spotify: used by a dev build (`TONEBOX_DATA_DIR`) so it
+    /// cannot send any command to the engine of a running normal Tonebox or Spotify.
+    pub fn start_isolated(repaint: impl Fn() + Send + 'static) -> Bridge {
+        let (tx, cmd_rx) = channel::<Cmd>();
+        let (evt_tx, rx) = channel::<Evt>();
+        std::thread::Builder::new()
+            .name("spotify-bridge-disabled".into())
+            .spawn(move || {
+                let _ = evt_tx.send(Evt::Conn(Conn::NoPort));
+                repaint();
+                while cmd_rx.recv().is_ok() {}
+            })
+            .expect("bridge thread");
+        Bridge { tx, rx }
+    }
     pub fn send(&self, c: Cmd) {
         let _ = self.tx.send(c);
     }

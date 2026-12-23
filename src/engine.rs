@@ -821,21 +821,44 @@ pub fn start_watchdog() {
         .ok();
 }
 
+/// Stable FNV-1a hash of the dev data folder, so each TONEBOX_DATA_DIR gets its own lock.
+fn data_dir_lock_id(base: &std::path::Path) -> u64 {
+    let mut hash: u64 = 0xcbf29ce484222325;
+    for b in base.to_string_lossy().as_bytes() {
+        hash ^= *b as u64;
+        hash = hash.wrapping_mul(0x100000001b3);
+    }
+    hash
+}
+
 /// Only one Tonebox at a time: a second start brings the open one to the front and returns true
-/// (two copies would fight over the one engine and its window).
+/// (two copies would fight over the one engine and its window). A dev build (`TONEBOX_DATA_DIR`)
+/// has its own lock per data folder and never touches the normal app's window.
 pub fn already_running() -> bool {
     #[cfg(target_os = "windows")]
     unsafe {
-        let name: Vec<u16> = "Local\\ToneboxSingleInstance\0".encode_utf16().collect();
+        let isolated = crate::datadir::isolated();
+        let mut name_text = match crate::datadir::data_dir_override() {
+            Some(base) => format!("Local\\ToneboxSingleInstance-{:016x}", data_dir_lock_id(&base)),
+            None => "Local\\ToneboxSingleInstance".to_string(),
+        };
+        if isolated && name_text.is_empty() {
+            name_text = "Local\\ToneboxSingleInstance".to_string();
+        }
+        let mut name: Vec<u16> = name_text.encode_utf16().collect();
+        name.push(0);
         let h = win::CreateMutexW(std::ptr::null_mut(), 0, name.as_ptr());
         if !h.is_null() && win::GetLastError() == 183 {
-            let title: Vec<u16> = "Tonebox\0".encode_utf16().collect();
-            let w = win::FindWindowW(std::ptr::null(), title.as_ptr());
-            if !w.is_null() {
-                if win::IsIconic(w) != 0 {
-                    win::ShowWindow(w, win::SW_RESTORE);
+            // A dev build may not focus the normal Tonebox's window: it just blocks its own second copy.
+            if !isolated {
+                let title: Vec<u16> = "Tonebox\0".encode_utf16().collect();
+                let w = win::FindWindowW(std::ptr::null(), title.as_ptr());
+                if !w.is_null() {
+                    if win::IsIconic(w) != 0 {
+                        win::ShowWindow(w, win::SW_RESTORE);
+                    }
+                    win::SetForegroundWindow(w);
                 }
-                win::SetForegroundWindow(w);
             }
             return true;
         }
@@ -847,7 +870,10 @@ pub fn already_running() -> bool {
         // Linux has no named mutex: a pid file in the per-user runtime folder does the same job.
         // A file left behind by a crash is ignored, because its process is gone.
         let dir = std::env::var_os("XDG_RUNTIME_DIR").map(std::path::PathBuf::from).unwrap_or_else(std::env::temp_dir);
-        let file = dir.join("tonebox.pid");
+        let file = match crate::datadir::data_dir_override() {
+            Some(base) => dir.join(format!("tonebox-dev-{:016x}.pid", data_dir_lock_id(&base))),
+            None => dir.join("tonebox.pid"),
+        };
         let alive = |pid: u32| std::fs::read_to_string(format!("/proc/{pid}/comm")).is_ok_and(|c| c.trim() == "tonebox");
         if let Ok(text) = std::fs::read_to_string(&file) {
             if let Ok(pid) = text.trim().parse::<u32>() {

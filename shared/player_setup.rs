@@ -534,6 +534,9 @@ fn ps_error(stdout: &str, stderr: &str, fallback: &str) -> String {
 
 /// Where setup failures keep their full PowerShell output.
 pub fn setup_log_path() -> PathBuf {
+    if let Some(base) = std::env::var_os("TONEBOX_DATA_DIR").filter(|v| !v.is_empty()) {
+        return PathBuf::from(base).join("setup.log");
+    }
     env_path("APPDATA").join("tonebox").join("setup.log")
 }
 

@@ -89,7 +89,7 @@ struct PresetFile {
 }
 
 fn dir() -> PathBuf {
-    dirs::config_dir().unwrap_or_default().join("tonebox")
+    crate::datadir::config_dir()
 }
 
 fn preset_path() -> PathBuf {

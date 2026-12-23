@@ -28,6 +28,9 @@ fn file_lock() -> &'static Mutex<()> {
 }
 
 pub fn log_dir() -> PathBuf {
+    if crate::datadir::isolated() {
+        return crate::datadir::config_dir();
+    }
     dirs::config_dir()
         .unwrap_or_else(|| PathBuf::from("."))
         .join("tonebox")

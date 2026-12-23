@@ -18,7 +18,7 @@ use eframe::egui::Color32;
 use crate::spicetify::SPICE_KEYS;
 
 pub fn dir() -> PathBuf {
-    dirs::config_dir().unwrap_or_default().join("tonebox")
+    crate::datadir::config_dir()
 }
 
 /// What a script's own menu items and buttons look like after an update: its own while it runs,

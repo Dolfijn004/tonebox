@@ -54,6 +54,9 @@ struct ExtLine {
 }
 
 fn cache_dir() -> PathBuf {
+    if crate::datadir::isolated() {
+        return crate::datadir::cache_dir().join("wordlyrics");
+    }
     dirs::cache_dir().unwrap_or_else(std::env::temp_dir).join("tonebox").join("wordlyrics")
 }
 

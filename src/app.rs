@@ -285,7 +285,7 @@ fn t0() -> Instant {
 
 
 fn settings_path() -> PathBuf {
-    dirs::config_dir().unwrap_or_default().join("tonebox").join("settings.json")
+    crate::datadir::config_dir().join("settings.json")
 }
 
 /// True when the person asked Windows for less animation (Settings > Accessibility > Visual
@@ -318,7 +318,7 @@ struct SessionCache {
     queue: Vec<Track>,
 }
 fn cache_path() -> PathBuf {
-    dirs::cache_dir().unwrap_or_default().join("tonebox").join("session.json")
+    crate::datadir::cache_dir().join("session.json")
 }
 
 /// Starts Spotify's engine before Tonebox's window even exists, so both start up side by side.
@@ -727,7 +727,13 @@ impl TonApp {
         let settings: Settings = std::fs::read_to_string(settings_path()).ok().and_then(|t| serde_json::from_str(&t).ok()).unwrap_or_default();
         let ctx = cc.egui_ctx.clone();
         let port = bridge::port_from_flags(&setup.launch_flags);
-        let bridge = Bridge::start(port, move || ctx.request_repaint());
+        // A dev build never attaches to a running engine: the bridge stays disconnected so it
+        // cannot send commands to the normal Tonebox's Spotify.
+        let bridge = if crate::datadir::isolated() {
+            Bridge::start_isolated(move || ctx.request_repaint())
+        } else {
+            Bridge::start(port, move || ctx.request_repaint())
+        };
         // One worker for word moments: it waits for a track, asks the services, and hands back
         // the moments already lined up with Spotify's lines.
         let (word_out, word_in) = std::sync::mpsc::channel::<(crate::wordlyrics::Request, Vec<crate::lyrics::Line>)>();
@@ -941,7 +947,7 @@ impl TonApp {
             let img = egui::ColorImage::from_rgba_unmultiplied([i.width() as usize, i.height() as usize], i.as_raw());
             cc.egui_ctx.load_texture("tonebox-logo", img, egui::TextureOptions { mipmap_mode: Some(egui::TextureFilter::Linear), ..egui::TextureOptions::LINEAR })
         });
-        if app.screenshot.is_none() {
+        if app.screenshot.is_none() && !crate::datadir::isolated() {
             engine::start_watchdog();
         }
         // Also in a --screenshot run, so the update window can be photographed.
@@ -3563,10 +3569,14 @@ impl Drop for TonApp {
             p.finish();
         }
         // Stop hiding first, so the window handed back below stays where it is.
-        engine::KEEP_HIDDEN.store(false, Ordering::SeqCst);
         if self.screenshot.is_none() && self.library_loaded {
             self.save_cache();
         }
+        // A dev build never touches Spotify's windows, lean mode or engine on exit either.
+        if crate::datadir::isolated() {
+            return;
+        }
+        engine::KEEP_HIDDEN.store(false, Ordering::SeqCst);
         // Tonebox started the engine, so it closes it too (cleanly, the way Spotify quits).
         if self.engine_owned && self.settings.quit_engine && self.screenshot.is_none() {
             if engine::quit(self.port) {

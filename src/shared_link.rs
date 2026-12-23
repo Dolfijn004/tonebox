@@ -59,8 +59,7 @@ fn invalid() -> io::Error {
     io::Error::new(io::ErrorKind::InvalidData, "Invalid ToneBox handoff")
 }
 fn endpoint() -> io::Result<PathBuf> {
-    let base = dirs::data_local_dir().ok_or_else(invalid)?;
-    Ok(base.join("tonebox").join("link-runtime"))
+    crate::datadir::link_runtime_dir().ok_or_else(invalid)
 }
 const DEADLINE: Duration = Duration::from_secs(16);
 const HOP: Duration = Duration::from_millis(650);

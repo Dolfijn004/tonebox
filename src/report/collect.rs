@@ -59,9 +59,7 @@ impl Default for DiagnosticsBundle {
 
 pub fn collect_diagnostics(bridge_port: u16, conn_summary: &str) -> DiagnosticsBundle {
     let config_dir = logger::log_dir();
-    let cache_dir = dirs::cache_dir()
-        .unwrap_or_else(|| PathBuf::from("."))
-        .join("tonebox");
+    let cache_dir = crate::datadir::cache_dir();
     let spicetify_cfg = dirs::config_dir()
         .unwrap_or_else(|| PathBuf::from("."))
         .join("spicetify")

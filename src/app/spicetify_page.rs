@@ -44,6 +44,11 @@ impl TonApp {
     /// files back, a fresh backup, one more patch, and then the player again. Spotify has to be
     /// closed for it, because Spicetify writes Spotify's own files.
     pub(super) fn repair_engine(&mut self) {
+        if crate::datadir::isolated() {
+            crate::logger::info("dev mode: engine repair skipped");
+            self.notify("Dev build: Spotify and Spicetify are left untouched.");
+            return;
+        }
         if self.setup.cli.is_none() {
             self.notify("The spicetify command wasn't found, so Tonebox cannot repair it.");
             return;
@@ -204,6 +209,11 @@ impl TonApp {
     }
 
     pub(super) fn start_spotify(&mut self, minimized: bool) {
+        if crate::datadir::isolated() {
+            crate::logger::info("dev mode: starting Spotify skipped");
+            self.notify("Dev build: Spotify is not started by this build.");
+            return;
+        }
         self.launched_spotify = true;
         self.last_launch = Some(Instant::now());
         self.engine_ready = false;
@@ -228,6 +238,10 @@ impl TonApp {
     /// Starts the player after an update or a forced restart: attach to an engine that already answers
     /// on the port, otherwise close a leftover Spotify without our port and start a hidden one.
     pub(super) fn begin_engine_start(&mut self) {
+        if crate::datadir::isolated() {
+            crate::logger::info("dev mode: engine start skipped");
+            return;
+        }
         self.engine_ready = false;
         let port_open = std::net::TcpStream::connect_timeout(&([127, 0, 0, 1], self.port).into(), Duration::from_millis(80)).is_ok();
         if port_open {
@@ -247,6 +261,10 @@ impl TonApp {
     /// One bounded automatic attempt when a fresh engine did not answer in time: refresh a stale
     /// Spicetify patch first, otherwise close the stuck engine and start it hidden again.
     pub(super) fn recover_engine_start(&mut self, reason: &str) {
+        if crate::datadir::isolated() {
+            crate::logger::info(&format!("dev mode: engine recovery skipped ({reason})"));
+            return;
+        }
         crate::logger::warn(&format!("engine recovery: {reason}"));
         self.notify("Restarting the player automatically…");
         self.engine_broken = None;
@@ -267,6 +285,11 @@ impl TonApp {
 
     /// Restarts a Spotify that runs without Tonebox's connection as Tonebox's engine.
     pub(super) fn restart_as_engine(&mut self) {
+        if crate::datadir::isolated() {
+            crate::logger::info("dev mode: Spotify restart skipped");
+            self.notify("Dev build: Spotify is left untouched.");
+            return;
+        }
         engine::stop_unconnected();
         self.restart_at = Some(Instant::now() + Duration::from_millis(1800));
         self.notify("Restarting Spotify as Tonebox's engine…");
@@ -275,6 +298,11 @@ impl TonApp {
     /// Sets up Spotify, Spicetify, its patch and the Marketplace (the same steps Tonebox Setup
     /// runs), showing which step is busy and keeping a failure for the card's Try again.
     pub(super) fn install_engine(&mut self) {
+        if crate::datadir::isolated() {
+            crate::logger::info("dev mode: player setup skipped");
+            self.notify("Dev build: Spotify and Spicetify are left untouched.");
+            return;
+        }
         if self.installing.swap(true, Ordering::SeqCst) {
             return;
         }
@@ -299,6 +327,11 @@ impl TonApp {
     }
 
     pub(super) fn show_engine(&mut self) {
+        if crate::datadir::isolated() {
+            crate::logger::info("dev mode: showing Spotify skipped");
+            self.notify("Dev build: Spotify windows are left untouched.");
+            return;
+        }
         self.hide_until = None;
         self.lean_at = None;
         self.engine_shown = true;
@@ -316,6 +349,10 @@ impl TonApp {
     }
 
     pub(super) fn hide_engine(&mut self) {
+        if crate::datadir::isolated() {
+            crate::logger::info("dev mode: hiding Spotify skipped");
+            return;
+        }
         self.engine_shown = false;
         if self.settings.lean_engine {
             self.lean_at = Some(Instant::now() + Duration::from_secs(2));
@@ -328,6 +365,17 @@ impl TonApp {
     /// Runs every frame: keeps the engine's windows hidden while they keep appearing.
     pub(super) fn engine_tick(&mut self, ctx: &egui::Context) {
         if self.screenshot.is_some() {
+            return;
+        }
+        // Dev build: only save the session cache in its own data folder. No engine start,
+        // recovery, lean mode, memory trimming or window hiding.
+        if crate::datadir::isolated() {
+            let now = Instant::now();
+            if self.cache_dirty && self.cache_at.elapsed() >= Duration::from_secs(5) {
+                self.cache_dirty = false;
+                self.cache_at = now;
+                self.save_cache();
+            }
             return;
         }
         let now = Instant::now();
@@ -457,6 +505,11 @@ impl TonApp {
     /// and Spicetify cannot do that while that window is open. With `start_after`, a successful run
     /// starts Spotify hidden again; a failed run drops the flag and leaves it closed.
     pub(super) fn run_cli_wait(&mut self, args: Vec<Vec<String>>, label: &str, wait: Duration, close_engine: bool, start_after: bool) {
+        if crate::datadir::isolated() {
+            crate::logger::info(&format!("dev mode: spicetify command skipped ({label})"));
+            self.notify("Dev build: Spotify and Spicetify are left untouched.");
+            return;
+        }
         let Some(cli) = self.setup.cli.clone() else {
             self.notify("The spicetify command wasn't found.");
             return;

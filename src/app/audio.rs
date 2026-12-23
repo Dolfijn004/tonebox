@@ -148,7 +148,7 @@ fn dir_size(dir: &std::path::Path) -> u64 {
 }
 
 fn cache_size() -> u64 {
-    dir_size(&dirs::cache_dir().unwrap_or_default().join("tonebox"))
+    dir_size(&crate::datadir::cache_dir())
 }
 
 /// Bytes in the words a person reads.
@@ -167,7 +167,7 @@ fn size_text(bytes: u64) -> String {
 /// Removes the cache Tonebox rebuilds by itself: the last session, cover images and lyric times.
 /// Settings, `custom.css`, `custom.js`, Spotify's files and Spicetify's files stay.
 fn clear_app_data() -> Result<u64, String> {
-    let base = dirs::cache_dir().unwrap_or_default().join("tonebox");
+    let base = crate::datadir::cache_dir();
     let before = cache_size();
     for p in [base.join("session.json"), base.join("covers"), base.join("wordlyrics")] {
         let r = if p.is_dir() { std::fs::remove_dir_all(&p) } else { std::fs::remove_file(&p) };
@@ -182,6 +182,10 @@ fn clear_app_data() -> Result<u64, String> {
 
 /// Restarts Spotify's engine so it reads the settings again. Its window stays hidden.
 fn restart_spotify(app: &mut TonApp) -> bool {
+    if crate::datadir::isolated() {
+        crate::logger::info("dev mode: Spotify restart skipped");
+        return false;
+    }
     if app.conn != Conn::Connected || !engine::quit(app.port) {
         return false;
     }
@@ -329,7 +333,7 @@ pub fn page(app: &mut TonApp, ui: &mut Ui) {
                     let note = format!(
                         "Removes the saved library and player state, the cover images and the lyric times ({}) from {}. Keeps settings.json, custom.css, custom.js, Spotify's files and Spicetify's files. Tonebox fills the cache again while it plays.",
                         size_text(size),
-                        dirs::cache_dir().unwrap_or_default().join("tonebox").display()
+                        crate::datadir::cache_dir().display()
                     );
                     ui.add(egui::Label::new(egui::RichText::new(note).font(regular(12.0)).color(sub)).wrap());
                 });

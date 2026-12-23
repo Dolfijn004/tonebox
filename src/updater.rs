@@ -459,9 +459,7 @@ fn download_and_verify_blocking(
         .map(|c| if c.is_ascii_alphanumeric() || matches!(c, '.' | '-' | '_') { c } else { '_' })
         .collect();
 
-    let dir = dirs::cache_dir()
-        .unwrap_or_else(std::env::temp_dir)
-        .join("tonebox")
+    let dir = crate::datadir::cache_dir()
         .join("updates")
         .join(format!("v{}", release.version));
     fs::create_dir_all(&dir).map_err(|e| format!("Could not create update folder: {e}"))?;
@@ -595,6 +593,9 @@ pub const INSTALLER_ARGS: [&str; 2] = ["--silent", "--launch"];
 /// Launches the downloaded `Tonebox-Setup-<ver>.exe` in the background so the update finishes and
 /// Tonebox reopens by itself, without a window or terminal to click through.
 pub fn launch_installer(installer_path: &Path) -> Result<(), String> {
+    if crate::datadir::isolated() {
+        return Err("Dev build: installing an update is disabled so the normal Tonebox stays untouched.".into());
+    }
     let mut cmd = Command::new(installer_path);
     cmd.args(INSTALLER_ARGS);
     #[cfg(target_os = "windows")]
@@ -985,9 +986,7 @@ mod tests {
 
     /// Runs the real download path and removes the cache folder it used afterwards.
     fn try_download(version: &str, server: &FakeServer, installer_size: u64) -> (Result<PathBuf, String>, PathBuf) {
-        let dir = dirs::cache_dir()
-            .unwrap_or_else(std::env::temp_dir)
-            .join("tonebox")
+        let dir = crate::datadir::cache_dir()
             .join("updates")
             .join(format!("v{version}"));
         let _ = fs::remove_dir_all(&dir);
