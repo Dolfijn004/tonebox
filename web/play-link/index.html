@@ -35,8 +35,8 @@ p{margin:0 0 18px;color:#d0c8c0}
 <p>Open the shared song in ToneBox, or listen directly on Spotify.</p>
 <div id="status" class="status" role="status" aria-live="polite">Checking the track link…</div>
 <div class="actions" id="actions" hidden>
-<a id="tone" class="action primary" href="#">Open in ToneBox <span aria-hidden="true">↗</span></a>
-<a id="spotify" class="action" href="#" rel="noreferrer">Listen on Spotify <span aria-hidden="true">↗</span></a>
+<a id="tone" class="action primary">Open in ToneBox <span aria-hidden="true">↗</span></a>
+<a id="spotify" class="action" rel="noreferrer">Listen on Spotify <span aria-hidden="true">↗</span></a>
 </div>
 <noscript><p>This link needs JavaScript to check its track ID. You can still get ToneBox below.</p></noscript>
 <a class="download" href="https://github.com/GekkeTovie/tonebox/releases/latest" rel="noreferrer">Download ToneBox</a>
@@ -49,26 +49,46 @@ p{margin:0 0 18px;color:#d0c8c0}
   const actions = document.getElementById("actions");
   const tone = document.getElementById("tone");
   const spotify = document.getElementById("spotify");
-  const fragment = new URLSearchParams(location.hash.slice(1));
-  const query = new URLSearchParams(location.search);
-  const values = [...fragment.getAll("track"), ...query.getAll("track")];
-  const id = values.length === 1 ? values[0] : "";
-  if (!/^[A-Za-z0-9]{22}$/.test(id)) {
-    status.textContent = "This track link is missing or invalid.";
-    return;
-  }
-  const nativeUrl = "tonebox://play/track/" + id;
-  const spotifyUrl = "https://open.spotify.com/track/" + id;
-  tone.href = nativeUrl;
-  spotify.href = spotifyUrl;
-  actions.hidden = false;
-  let timer = null;
-  let attempting = false;
-  let started = false;
+  const nav = performance.getEntriesByType("navigation")[0];
+  const routeKey = () => location.search + "|" + location.hash;
+  let key = "", nativeUrl = "", spotifyUrl = "";
+  let timer = null, attempting = false, started = false, revision = 0;
+
   function cancel() {
+    revision++;
     if (timer !== null) clearTimeout(timer);
     timer = null;
     attempting = false;
+  }
+  function refresh(manual) {
+    // Same-document edits and Back/Forward are navigation, not consent to play.
+    if (manual) started = true;
+    cancel();
+    key = routeKey();
+    const values = [...new URLSearchParams(location.hash.slice(1)).getAll("track"),
+                    ...new URLSearchParams(location.search).getAll("track")];
+    const id = values.length === 1 ? values[0] : "";
+    if (!/^[A-Za-z0-9]{22}$/.test(id)) {
+      actions.hidden = true;
+      tone.removeAttribute("href");
+      spotify.removeAttribute("href");
+      nativeUrl = spotifyUrl = "";
+      status.textContent = "This track link is missing or invalid.";
+      return;
+    }
+    nativeUrl = "tonebox://play/track/" + id;
+    spotifyUrl = "https://open.spotify.com/track/" + id;
+    tone.href = nativeUrl;
+    spotify.href = spotifyUrl;
+    actions.hidden = false;
+    status.textContent = manual ? "Choose where to listen to this track." :
+      "Choose where to listen if your browser blocks automatic opening.";
+  }
+  function current() {
+    if (key === routeKey()) return Boolean(nativeUrl);
+    // Covers a timer or click running before the browser delivers hashchange.
+    refresh(true);
+    return false;
   }
   function uncertain() {
     if (!attempting) return;
@@ -79,39 +99,49 @@ p{margin:0 0 18px;color:#d0c8c0}
     started = true;
     cancel();
     attempting = true;
+    const token = revision;
     status.textContent = "Trying ToneBox first. If it does not open, Spotify is ready below.";
     timer = setTimeout(() => {
+      if (token !== revision || !attempting || !current()) return;
       timer = null;
-      if (!attempting) return;
       attempting = false;
       if (document.visibilityState === "visible" && document.hasFocus()) {
-        status.textContent = "Opening the song in Spotify…";
+        status.textContent = "Opening the song in Spotify.";
         location.replace(spotifyUrl);
       } else {
         status.textContent = "If ToneBox did not open, choose Spotify below.";
       }
     }, 4200);
   }
+  function routeChanged() { refresh(true); }
+  window.addEventListener("hashchange", routeChanged);
+  window.addEventListener("popstate", routeChanged);
+  window.addEventListener("pagehide", () => { started = true; cancel(); });
+  window.addEventListener("pageshow", e => { if (e.persisted) routeChanged(); });
   window.addEventListener("blur", uncertain);
-  window.addEventListener("pagehide", cancel);
   document.addEventListener("visibilitychange", () => {
     if (document.visibilityState !== "visible") uncertain();
   });
-  spotify.addEventListener("click", cancel);
-  tone.addEventListener("click", attempt);
-  status.textContent = "Choose where to listen if your browser blocks automatic opening.";
-  const nav = performance.getEntriesByType("navigation")[0];
+  spotify.addEventListener("click", e => {
+    if (!current()) { e.preventDefault(); return; }
+    started = true;
+    cancel();
+  });
+  tone.addEventListener("click", e => {
+    if (!current()) { e.preventDefault(); return; }
+    attempt();
+  });
   function maybeAuto() {
-    if (started || document.visibilityState !== "visible" || !document.hasFocus() ||
+    if (!current() || started || document.visibilityState !== "visible" || !document.hasFocus() ||
         (nav && nav.type !== "navigate")) return;
-    // Browsers may block a custom-protocol launch without a new gesture.
-    // Keep both normal links usable and never infer success from blur/hide.
+    // A browser may block custom-protocol launches; neither blur nor hide proves playback.
     attempt();
     try { location.assign(nativeUrl); }
-    catch (_) { cancel(); location.replace(spotifyUrl); }
+    catch (_) { cancel(); if (current()) location.replace(spotifyUrl); }
   }
   window.addEventListener("focus", maybeAuto);
   document.addEventListener("visibilitychange", maybeAuto);
+  refresh(false);
   maybeAuto();
 })();
 </script>
