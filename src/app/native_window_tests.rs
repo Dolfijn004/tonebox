@@ -148,7 +148,8 @@ mod windows {
             assert!(q.take().is_empty(), "release posted an extra drag");
         }
         // Verify a second ordinary press does not get stuck behind a Rust/winit drag gate.
-        for x in [300., 340., 380.] {
+        // The empty gaps of the one-row top bar drag: left of Home and right of Search.
+        for x in [150., 220., 280.] {
             let p = pos2(x, 17.);
             render(&ctx, &mut a, click(p, true), false);
             assert_eq!(q.take(), vec![2]);
