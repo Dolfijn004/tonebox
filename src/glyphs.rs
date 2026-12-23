@@ -106,8 +106,11 @@ pub fn shared_font(path: &std::path::Path) -> Option<&'static [u8]> {
     Some(f.bytes())
 }
 
+/// On Windows `seguiemj.ttf` (Segoe UI Emoji) comes first so emoji get their colour glyphs, not
+/// the monochrome outlines in Segoe UI Symbol.
 #[cfg(target_os = "windows")]
 const CANDIDATES: &[(&str, u32)] = &[
+    ("seguiemj.ttf", 0),
     ("seguisym.ttf", 0),
     ("YuGothM.ttc", 0),
     ("msyh.ttc", 0),
@@ -128,13 +131,15 @@ const CANDIDATES: &[(&str, u32)] = &[
     ("monbaiti.ttf", 0),
     ("simsun.ttc", 0),
     ("SimsunExtG.ttf", 0),
-    ("seguiemj.ttf", 0),
 ];
 
 /// On Linux the font packages put their files anywhere under the font folders, and their names
 /// differ per distribution, so the files are looked up by name in whatever is installed.
 #[cfg(not(target_os = "windows"))]
 const CANDIDATES: &[(&str, u32)] = &[
+    ("NotoColorEmoji.ttf", 0),
+    ("Noto-COLRv1.ttf", 0),
+    ("NotoEmoji-Regular.ttf", 0),
     ("NotoSansSymbols2-Regular.ttf", 0),
     ("Symbola.ttf", 0),
     ("NotoSansCJK-Regular.ttc", 0),
@@ -313,6 +318,23 @@ mod tests {
         // Nothing new to look at: no more work.
         f.see("大谷");
         assert!(!f.poll(base));
+    }
+
+    #[test]
+    #[cfg(target_os = "windows")]
+    fn finds_the_colour_emoji_font_for_emoji() {
+        let mut f = Fallbacks::default();
+        f.see("👻🔥💜🫠");
+        let base = find("segoeui.ttf");
+        assert!(!f.poll(base.clone()));
+        let t0 = std::time::Instant::now();
+        while !f.poll(base.clone()) {
+            assert!(t0.elapsed().as_secs() < 30, "no answer");
+            std::thread::sleep(std::time::Duration::from_millis(20));
+        }
+        let names: Vec<String> = f.extras.iter().map(|(p, _)| p.file_name().unwrap().to_string_lossy().to_lowercase()).collect();
+        assert!(names.iter().any(|n| n == "seguiemj.ttf"), "{names:?}");
+        assert!(!names.iter().any(|n| n == "seguisym.ttf"), "emoji went to the monochrome symbol font: {names:?}");
     }
 
     /// Linux has whatever its font packages installed: the test asks for a symbol and says what it

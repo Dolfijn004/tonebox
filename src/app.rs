@@ -969,6 +969,29 @@ impl TonApp {
         }
         // Last session: draw it straight away; the engine's live data replaces it.
         if let Some(c) = std::fs::read_to_string(cache_path()).ok().and_then(|t| serde_json::from_str::<SessionCache>(&t).ok()) {
+            // Cached titles are shown before any live event arrives, so their characters need a
+            // fallback font too (emoji included).
+            if let Some(i) = &c.info {
+                app.glyphs.see(&i.user);
+            }
+            for card in &c.library {
+                app.glyphs.see(&card.name);
+                app.glyphs.see(&card.sub);
+            }
+            if let Some(s) = &c.state {
+                app.glyphs.see(&s.name);
+                app.glyphs.see(&s.album.name);
+                for a in &s.artists {
+                    app.glyphs.see(&a.name);
+                }
+            }
+            for t in &c.queue {
+                app.glyphs.see(&t.name);
+                app.glyphs.see(&t.album.name);
+                for a in &t.artists {
+                    app.glyphs.see(&a.name);
+                }
+            }
             if !c.library.is_empty() {
                 app.library = c.library;
                 app.library_loaded = true;
