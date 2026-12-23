@@ -64,7 +64,7 @@ fn fictional_native_marketplace_capture_and_layout() {
 
 // CPU reference rasterizer for egui's premultiplied meshes. Covers the native shapes, clip rects,
 // font atlas and RGBA textures used by our fixture; not a GPU/display-driver acceptance test.
-fn raster(w:u32,h:u32,tex:&HashMap<egui::TextureId,egui::ColorImage>,shapes:Vec<egui::ClippedPrimitive>)->image::RgbImage {
+pub(super) fn raster(w:u32,h:u32,tex:&HashMap<egui::TextureId,egui::ColorImage>,shapes:Vec<egui::ClippedPrimitive>)->image::RgbImage {
     let mut dst=image::RgbImage::new(w,h);
     for clipped in shapes {
         let Primitive::Mesh(mesh)=clipped.primitive else {continue};

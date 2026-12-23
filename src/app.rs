@@ -50,6 +50,8 @@ mod marketplace_browser;
 mod queue_tests;
 #[cfg(test)]
 mod marketplace_capture;
+#[cfg(test)]
+mod theme_centering_tests;
 
 /// Volume change per mouse-wheel notch over the volume bar (5%, half the Ctrl+arrow step).
 const VOLUME_WHEEL_STEP: f32 = 0.05;
@@ -2369,10 +2371,19 @@ impl TonApp {
             });
         });
 
-        // Home button + search box, centred.
-        let search_w = (rect.width() * 0.34).clamp(280.0, 474.0);
-        let total = 48.0 + 8.0 + search_w;
-        let x0 = rect.center().x - total / 2.0;
+        // Measure the real accessory widgets this frame. Optional Scripts/Update labels
+        // change both with content and font; a fixed reserved width silently overlays Search.
+        let accessories_left = self.nav_accessories(ui, rect, text, sub);
+        let desired = 56.0 + (rect.width() * 0.34).clamp(280.0, 474.0);
+        let left_limit = rect.left() + 16.0 + 32.0 * 2.0 + 4.0 + 8.0;
+        let right_limit = accessories_left - 8.0;
+        let mid = rect.center().x;
+        let symmetrical = 2.0 * (mid - left_limit).min(right_limit - mid);
+        // Keep Home + Search on the window axis when they fit. In a crowded toolbar,
+        // shorten Search before shifting the group the minimum necessary distance.
+        let total = desired.min(symmetrical.max(216.0)).min((right_limit-left_limit).max(57.0));
+        let search_w = total - 56.0;
+        let x0 = (mid-total/2.0).min(right_limit-total).max(left_limit);
         let home = Rect::from_center_size(pos2(x0 + 24.0, rect.center().y), Vec2::splat(48.0));
         let home_resp = ui.interact(home, ui.scope_id().with("home"), Sense::click());
         let p = ui.painter();
@@ -2407,6 +2418,11 @@ impl TonApp {
             self.go(Route::Search);
         }
 
+
+    }
+
+    /// Paint from the right and return the actual leftmost hit area for this frame.
+    fn nav_accessories(&mut self, ui: &mut Ui, rect: Rect, text: Color32, sub: Color32) -> f32 {
         // Right side: Spicetify page, Spotify window, account.
         let extra_w = if self.update_available.is_some() { 116.0 } else { 0.0 };
         let right = Rect::from_min_max(pos2(rect.right() - (if self.script_buttons.is_empty() { 320.0 } else { 390.0 }) - extra_w, rect.top()), pos2(rect.right() - 12.0, rect.bottom()));
@@ -2470,7 +2486,8 @@ impl TonApp {
                 Conn::NoPort => "The player engine isn't running",
                 Conn::NoPage => "The player engine is starting…",
             }));
-        });
+            r.left()
+        }).inner
     }
 
 
@@ -3207,7 +3224,7 @@ impl TonApp {
             let bar_height=match self.catalog_family() {"SharkBlue"|"Matte"=>90.,_=>NOW_PLAYING_BAR_HEIGHT};
             let bar_height=self.external_height().unwrap_or(bar_height);
             egui::Panel::bottom("bar").exact_size(bar_height + gap).frame(Frame::NONE.inner_margin(Margin { left: half, right: half, top: 0, bottom: half })).show(ui, |ui| {
-                if self.mcloud_on() && !self.state.ad && !self.settings.mcloud_full_controls {let side=if self.settings.show_left {ui.ctx().data(|d| d.get_temp::<f32>(egui::Id::unique("mcloud-library-width"))).unwrap_or(panel_sizes(full.width(),self.settings.show_npv,self.settings.right_w).0)} else {72.+gap};self.mcloud_player(ui,side);}else if !self.external_player(ui){self.player_bar(ui);} self.expressive_frame(ui,"Playing");
+                if self.mcloud_on() && !self.state.ad && !self.settings.mcloud_full_controls {self.mcloud_player(ui);}else if !self.external_player(ui){self.player_bar(ui);} self.expressive_frame(ui,"Playing");
             });
         }
         let side_frame = if self.catalog_family()=="Matte" {panel_frame.stroke(Stroke::new(2.,self.theme_role("sidebar-border","border-inactive")))} else {panel_frame};
@@ -3218,8 +3235,7 @@ impl TonApp {
         let flow_compact = self.drastic_skin()==Some(crate::themes::drastic::Skin::Flow) && self.settings.show_npv && remaining<1000.;
         if flow_compact {right_w=Some((remaining*0.32).clamp(245.,305.));}
         if self.settings.show_left && !flow_compact {
-            let lib=egui::Panel::left("library").resizable(true).default_size(left_cap).size_range(280.0..=left_cap).frame(side_frame).show(ui, |ui| { self.marketplace_library_surface(ui); self.external_panel(ui,"Media Library",|a,u|a.library_panel(u));self.expressive_frame(ui,"Library"); });
-            if self.mcloud_on() {ui.ctx().data_mut(|d|d.insert_temp(egui::Id::unique("mcloud-library-width"),lib.response.rect.width()));}
+            egui::Panel::left("library").resizable(true).default_size(left_cap).size_range(280.0..=left_cap).frame(side_frame).show(ui, |ui| { self.marketplace_library_surface(ui); self.external_panel(ui,"Media Library",|a,u|a.library_panel(u));self.expressive_frame(ui,"Library"); });
         } else {
             egui::Panel::left("library-mini").exact_size(72.0 + gap).frame(side_frame).show(ui, |ui| {
                 ui.add_space(12.0);

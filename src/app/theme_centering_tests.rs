@@ -1,0 +1,304 @@
+use super::*;
+use egui::epaint::Shape as S;
+
+// Exercise the same native workspace used by eframe::App::ui, with offline data
+// and no user preferences, Spotify engine, browser, or GPU context.
+fn painted<'a>(shapes: &'a [egui::epaint::ClippedShape]) -> Vec<&'a S> {
+    fn visit<'a>(s: &'a S, out: &mut Vec<&'a S>) {
+        if let S::Vec(xs) = s {
+            for x in xs {
+                visit(x, out)
+            }
+        } else {
+            out.push(s)
+        }
+    }
+    let mut list = Vec::new();
+    for x in shapes {
+        visit(&x.shape, &mut list)
+    }
+    list
+}
+
+#[test]
+fn marketplace_window_alignment_in_actual_workspace() {
+    let mut names: Vec<_> = crate::themes::catalog::all()
+        .iter()
+        .map(|e| crate::themes::catalog::key(e.name))
+        .collect();
+    names.extend(
+        [
+            "mcloud",
+            "Terminal",
+            "Winamp Classic",
+            "PioneerVFD",
+            "Frutiger Aero (Classic)",
+            "Rhythia",
+            "Mirage",
+            "Retrograde",
+            "Dribbblish Dynamic",
+        ]
+        .into_iter()
+        .map(str::to_owned),
+    );
+    assert_eq!(names.len(), 23);
+    let mut measurements = Vec::new();
+    let mut transport_missing = Vec::new();
+    let evidence = std::env::var_os("TONEBOX_ALIGNMENT_EVIDENCE").map(PathBuf::from);
+    for name in &names {
+        let ctx = egui::Context::default();
+        let mut a = TonApp::test_app(&ctx);
+        a.settings.builtin = name.clone();
+        let b = a.active_builtin();
+        a.pal = b.map(|b| b.palette()).unwrap_or_else(Palette::default_dark);
+        if let Some(e) = crate::themes::catalog::selected(name) {
+            e.apply("", &mut a.pal);
+        }
+        a.normalize_flow_palette();
+        a.install_style(
+            &ctx,
+            crate::spicetify::Theme {
+                name: name.clone(),
+                fonts: b
+                    .and_then(|b| b.font)
+                    .into_iter()
+                    .map(str::to_string)
+                    .collect(),
+                ..Default::default()
+            },
+        );
+        a.library_loaded = true;
+        a.route = Route::Home;
+        let cover = "fixture://local-art";
+        a.images.fixture_cover(&ctx, cover);
+        for (i, (kind, n)) in [
+            ("playlist", "Studio Mix"),
+            ("playlist", "Night Radio"),
+            ("album", "Meridian Lights"),
+            ("album", "Harbour Echoes"),
+            ("artist", "Lumen Atlas"),
+            ("artist", "Low Orbit"),
+        ]
+        .into_iter()
+        .enumerate()
+        {
+            a.library.push(Card {
+                kind: kind.into(),
+                name: n.into(),
+                img: cover.into(),
+                uri: format!("{kind}:fixture{i}"),
+                sub: kind.into(),
+                ..Default::default()
+            });
+        }
+        let mut tex = std::collections::HashMap::<egui::TextureId, egui::ColorImage>::new();
+        a.have_state = true;
+        a.state.name = "Meridian Lights".into();
+        a.state.dur = 193000.;
+        a.state.pos = 65000.;
+        a.state.img = cover.into();
+        a.state.artists = vec![crate::bridge::Named {
+            name: "Lumen Atlas".into(),
+            ..Default::default()
+        }];
+        a.state.can_seek = true;
+        let mut tick = 0.;
+        for w in [800., 960., 1440., 1920.] {
+            for (left, right) in [(true, false), (true, true), (false, true), (false, false)] {
+                a.settings.show_left = left;
+                a.settings.show_npv = right;
+                for step in 0..2 {
+                    tick += 0.15;
+                    let screen = Rect::from_min_size(egui::Pos2::ZERO, vec2(w, 800.));
+                    let out = ctx.run_ui(
+                        egui::RawInput {
+                            screen_rect: Some(screen),
+                            time: Some(tick),
+                            ..Default::default()
+                        },
+                        |ui| {
+                            a.workspace_panels(ui);
+                        },
+                    );
+                    if name == "mcloud" && evidence.is_some() {
+                        for (id, deltas) in &out.textures_delta.set {
+                            for delta in deltas {
+                                let egui::ImageData::Color(im) = &delta.image;
+                                if let Some([x, y]) = delta.pos {
+                                    let t = tex.get_mut(id).unwrap();
+                                    for j in 0..im.height() {
+                                        for k in 0..im.width() {
+                                            t[(x + k, y + j)] = im[(k, j)];
+                                        }
+                                    }
+                                } else {
+                                    tex.insert(*id, (**im).clone());
+                                }
+                            }
+                        }
+                        if let Some(path) = &evidence
+                            && step == 1
+                            && w == 1440.
+                            && left
+                            && !right
+                        {
+                            let meshes = ctx.tessellate(out.shapes.clone(), out.pixels_per_point);
+                            super::marketplace_capture::raster(w as u32, 800, &tex, meshes)
+                                .save(path)
+                                .unwrap();
+                        }
+                    }
+                    if step != 1 {
+                        continue;
+                    }
+                    let shapes = painted(&out.shapes);
+                    let search = shapes
+                        .iter()
+                        .find_map(|s| match s {
+                            S::Rect(r)
+                                if r.rect.top() < 80.
+                                    && r.rect.top() > 20.
+                                    && (r.rect.height() - 48.).abs() < 0.1
+                                    && r.rect.width() > 150. =>
+                            {
+                                Some(r.rect)
+                            }
+                            _ => None,
+                        })
+                        .expect(&format!("{name} native nav search missing at {w}"));
+                    // Navigation is intentionally one unit: 48pt Home + 8pt + Search.
+                    let nav =
+                        Rect::from_min_max(pos2(search.left() - 56., search.top()), search.max);
+                    assert!(
+                        (nav.center().x - screen.center().x).abs() < 0.6,
+                        "{name} nav off-center at {w}: {nav:?}"
+                    );
+                    assert!(screen.contains_rect(nav));
+                    if !a.mcloud_on()
+                        && a.external_height().is_none()
+                        && !a.broad_transport_type()
+                        && !crate::themes::marketplace::docked(
+                            a.render_profile(),
+                            w,
+                            screen.height(),
+                        )
+                        && !(a.drastic_skin() == Some(crate::themes::drastic::Skin::Flow)
+                            && crate::themes::drastic::flow_width(screen.size()).is_some())
+                    {
+                        let circles: Vec<_> = shapes
+                            .iter()
+                            .filter_map(|s| match s {
+                                S::Circle(c) if c.center.y > screen.bottom() - 110. => {
+                                    Some((c.center, c.radius))
+                                }
+                                _ => None,
+                            })
+                            .collect();
+                        if !circles.iter().any(|(c, r)| {
+                            (r - 16.).abs() < 0.6 && (c.x - screen.center().x).abs() < 0.6
+                        }) {
+                            transport_missing.push(format!("{name}@{w}: {circles:?}"));
+                        }
+                    }
+                    if a.broad_transport_type() {
+                        // BurntSienna/SharkBlue deliberately draw a bare triangle at Play, not a circle.
+                        let play=shapes.iter().any(|s|matches!(s,S::Path(p) if p.closed && p.points.len()==3 &&
+                            p.points[0].y>screen.bottom()-110. && (p.points[0].x+6.-screen.center().x).abs()<0.6 &&
+                            ((p.points[2].y-p.points[0].y).abs()-20.16).abs()<0.6));
+                        assert!(play, "bare {name} transport not centered at {w}");
+                    }
+                    if name == "mcloud" {
+                        let dock = shapes.iter().find_map(|s| match s {
+                            S::Rect(r)
+                                if r.rect.top() > 500.
+                                    && (r.rect.height() - 54.).abs() < 0.1
+                                    && r.rect.width() >= 460.
+                                    && r.corner_radius.nw == 27 =>
+                            {
+                                Some(r.rect)
+                            }
+                            _ => None,
+                        });
+                        if let Some(d) = dock {
+                            assert!(screen.contains_rect(d));
+                            assert!(shapes.iter().any(|s|matches!(s,S::Text(t) if t.galley.text()=="Meridian Lights" && d.contains(t.pos))),"title absent from mcloud player");
+                            assert!(shapes.iter().any(|s|matches!(s,S::Text(t) if t.galley.text()=="Lumen Atlas" && d.contains(t.pos))),"artist absent from mcloud player");
+                            measurements.push((
+                                w,
+                                left,
+                                right,
+                                d.center().x,
+                                (d.center().x - screen.center().x).abs(),
+                            ));
+                        }
+                        assert!(dock.is_some(), "usable window lost its capsule");
+                    }
+                }
+            }
+        }
+    }
+    eprintln!("mcloud samples: {measurements:?}");
+    assert!(
+        transport_missing.is_empty(),
+        "unrecognized standard transport(s): {:?}",
+        transport_missing.iter().take(6).collect::<Vec<_>>()
+    );
+    assert!(
+        measurements.iter().all(|m| m.4 <= 0.6),
+        "mcloud was centered on the residual content area, not the window"
+    );
+}
+#[test]
+fn narrow_toolbar_keeps_search_clear_of_scripts_and_update() {
+    for w in [800., 960., 1440.] {
+        let ctx = egui::Context::default();
+        let mut a = TonApp::test_app(&ctx);
+        a.script_buttons.push(("fixture".into(), "Example".into()));
+        a.update_available = Some(crate::updater::ReleaseInfo {
+            version: "0.1.99".into(),
+            title: String::new(),
+            changelog: String::new(),
+            published_at: String::new(),
+            html_url: String::new(),
+            installer_name: None,
+            installer_url: None,
+            installer_size: 0,
+            sha256_url: None,
+        });
+        let out = ctx.run_ui(
+            egui::RawInput {
+                screen_rect: Some(Rect::from_min_size(egui::Pos2::ZERO, vec2(w, 64.))),
+                ..Default::default()
+            },
+            |ui| a.top_bar(ui),
+        );
+        let ss = painted(&out.shapes);
+        let search = ss
+            .iter()
+            .find_map(|s| match s {
+                S::Rect(r) if (r.rect.height() - 48.).abs() < 0.1 && r.rect.width() > 60. => {
+                    Some(r.rect)
+                }
+                _ => None,
+            })
+            .unwrap();
+        let dot = ss
+            .iter()
+            .find_map(|s| match s {
+                S::Circle(c) if (c.radius - 4.).abs() < 0.1 && c.fill == a.c("accent") => {
+                    Some(c.center)
+                }
+                _ => None,
+            })
+            .unwrap();
+        eprintln!(
+            "optional toolbar at {w}: search right {} / first accessory left {}",
+            search.right(),
+            dot.x - 8.
+        );
+        assert!(
+            search.right() + 4. <= dot.x - 8.,
+            "{w}: optional buttons overlay search ({search:?} / {dot:?})"
+        );
+    }
+}

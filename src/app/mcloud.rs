@@ -6,17 +6,14 @@ pub(super) fn family(s: &str) -> bool {
     let n = s.trim().strip_prefix("Marketplace: ").unwrap_or(s.trim());
     n.eq_ignore_ascii_case("mcloud") || n.eq_ignore_ascii_case("AppleMusicMac")
 }
-/// CSS: max 700×54, inset 16 below, centered in the area right of the library, breathing room 32 per side.
-pub(super) fn capsule(frame: Rect, side: f32) -> Option<Rect> {
-    let usable = frame.width() - side;
-    let w = (usable - 64.).min(700.);
-    (w >= 460. && frame.height() >= 54.).then(|| {
+/// Keep the floating console on the window axis, like Home + Search. The full-width
+/// bottom strip is reserved before either sidebar, so no library or queue inset belongs here.
+pub(super) fn capsule(frame: Rect) -> Option<Rect> {
+    let width = (frame.width() - 64.).min(700.);
+    (width >= 460. && frame.height() >= 70.).then(|| {
         Rect::from_center_size(
-            pos2(
-                frame.left() + side + usable * 0.5,
-                frame.bottom() - 16. - 27.,
-            ),
-            vec2(w, 54.),
+            pos2(frame.center().x, frame.bottom() - 16. - 27.),
+            vec2(width, 54.),
         )
     })
 }
@@ -218,8 +215,8 @@ impl TonApp {
             w - 32.,
         );
     }
-    pub(super) fn mcloud_player(&mut self, ui: &mut Ui, side: f32) {
-        let Some(r) = capsule(ui.max_rect(), side) else {
+    pub(super) fn mcloud_player(&mut self, ui: &mut Ui) {
+        let Some(r) = capsule(ui.max_rect()) else {
             self.player_bar(ui);
             return;
         };
@@ -516,13 +513,18 @@ impl TonApp {
 mod tests {
     use super::*;
     #[test]
-    fn capsule_centers_right_of_library_with_actual_insets_and_safe_fallback() {
-        let screen = Rect::from_min_size(pos2(0., 0.), vec2(1440., 76.));
-        let r = capsule(screen, 300.).unwrap();
-        assert_eq!(r.size(), vec2(700., 54.));
-        assert_eq!(r.center().x, 870.);
-        assert_eq!(r.bottom(), 60.);
-        assert!(capsule(Rect::from_min_size(screen.min, vec2(650., 76.)), 300.).is_none());
+    fn capsule_centers_on_window_at_supported_widths_and_stays_inside_the_strip() {
+        for w in [524., 650., 800., 960., 1440., 1920., 2560.] {
+            let frame = Rect::from_min_size(pos2(7.5, 600.), vec2(w, 76.));
+            let r = capsule(frame).unwrap();
+            assert!(frame.contains_rect(r));
+            assert_eq!(r.size(), vec2((w - 64.).min(700.), 54.));
+            assert_eq!(r.center().x, frame.center().x);
+            assert_eq!(frame.bottom() - r.bottom(), 16.);
+        }
+        for size in [vec2(523., 76.), vec2(900., 69.)] {
+            assert!(capsule(Rect::from_min_size(egui::Pos2::ZERO, size)).is_none());
+        }
         assert_eq!(offset(120., 0.), 0.);
         assert_eq!(offset(120., 1.), 0.);
         for t in [1.8, 2.4, 6., 7., 100000.] {
@@ -549,7 +551,7 @@ mod tests {
             egui::Panel::bottom("mc-testbar")
                 .exact_size(76.)
                 .frame(Frame::NONE)
-                .show(ui, |ui| app.mcloud_player(ui, 300.));
+                .show(ui, |ui| app.mcloud_player(ui));
         });
         assert!(app.mcloud_on());
         assert_eq!(app.state.pos, 21000.);
