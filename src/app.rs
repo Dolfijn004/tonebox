@@ -2345,6 +2345,15 @@ impl TonApp {
 
     // ------------------------------------------------------------------ top bar
 
+    /// The left end of the top bar: (logo x, logo side, where the back/forward controls start),
+    /// all proportional to the bar height: 14 px margin, 28 px logo and 10 px gap at 64 px.
+    fn topbar_left(rect: Rect) -> (f32, f32, f32) {
+        let h = rect.height();
+        let side = h * 7.0 / 16.0;
+        let x = rect.left() + h * 7.0 / 32.0;
+        (x, side, x + side + h * 5.0 / 32.0)
+    }
+
     fn top_bar(&mut self, ui: &mut Ui) {
         let rect = ui.max_rect();
         let ctx = ui.ctx().clone();
@@ -2363,12 +2372,13 @@ impl TonApp {
             right -= bw + 2.0;
         }
 
-        // Left: the small Tonebox logo, then back and forward.
-        let mut x = rect.left() + 14.0;
+        // Left: the Tonebox logo, then back and forward. The logo scales with the bar height (see
+        // topbar_left), so it stays centered and balanced with the 32 px controls.
+        let (logo_x, logo_side, logo_end) = Self::topbar_left(rect);
+        let mut x = logo_x;
         if let Some(logo) = self.logo.clone() {
-            let side = 18.0;
-            ui.painter().image(logo.id(), Rect::from_min_size(pos2(x, rect.center().y - side / 2.0), Vec2::splat(side)), Rect::from_min_max(pos2(0.0, 0.0), pos2(1.0, 1.0)), Color32::WHITE);
-            x += side + 10.0;
+            ui.painter().image(logo.id(), Rect::from_min_size(pos2(logo_x, rect.center().y - logo_side / 2.0), Vec2::splat(logo_side)), Rect::from_min_max(pos2(0.0, 0.0), pos2(1.0, 1.0)), Color32::WHITE);
+            x = logo_end;
         }
         let left_controls = x;
         ui.scope_builder(UiBuilder::new().max_rect(Rect::from_min_max(pos2(left_controls, rect.top()), pos2(rect.left() + 260.0, rect.bottom()))), |ui| {
