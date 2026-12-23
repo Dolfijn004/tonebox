@@ -186,9 +186,11 @@ const LIVE_LIST_S: u64 = 20;
 /// The fastest the window redraws for a playing song's clock and progress bar (ms).
 const PLAYBACK_REPAINT_MIN_MS: f64 = 250.0;
 pub const PANEL_GAP: f32 = 8.0;
-/// Its own title bar, because the OS one is off: the window looks like the app.
-pub const TITLE_HEIGHT: f32 = 34.0;
-pub const NAV_HEIGHT: f32 = 64.0;
+/// One Spotify-like top bar, because the OS title bar is off: the toolbar and the window
+/// buttons share a single row.
+pub const TOPBAR_HEIGHT: f32 = 64.0;
+/// Room kept free on the right of the top bar for minimize, maximize or restore and close.
+const TOPBAR_WIN_W: f32 = 140.0;
 pub const NOW_PLAYING_BAR_HEIGHT: f32 = 72.0;
 pub const LEFT_DEFAULT: f32 = 420.0;
 pub const RIGHT_DEFAULT: f32 = 400.0;
@@ -2275,116 +2277,6 @@ impl TonApp {
         self.images.get(&url).map(|(_, c)| c)
     }
 
-    // ------------------------------------------------------------------ title bar
-    /// Tonebox draws its own title bar (the OS one is off): the logo and the name on the left and
-    /// minimize, maximize or restore and close on the right. The empty part drags the window and a
-    /// double click toggles maximize. On Windows both use the native move loop and the native
-    /// double-click timing, so a drag starts on the press frame and no winit drag gate is involved.
-    fn title_bar(&mut self, ui: &mut Ui) {
-        let rect = ui.max_rect();
-        let ctx = ui.ctx().clone();
-        let text = self.c("text");
-        let sub = self.c("subtext");
-        ui.painter().rect_filled(rect, 0.0, self.c("main"));
-        let maximized = ctx.input(|i| i.viewport().maximized.unwrap_or(false));
-
-        // The window buttons on the right, in the usual order from the edge: close, maximize or
-        // restore, minimize.
-        let (bw, bh) = (40.0, 26.0);
-        let mut right = rect.right() - 10.0;
-        let mut buttons: Vec<(Icon, Rect)> = Vec::with_capacity(3);
-        for icon in [Icon::Close, if maximized { Icon::Restore } else { Icon::Square }, Icon::Minus] {
-            buttons.push((icon, Rect::from_min_max(pos2(right - bw, rect.center().y - bh / 2.0), pos2(right, rect.center().y + bh / 2.0))));
-            right -= bw + 2.0;
-        }
-
-        // What is left of the bar drags the window. The drag starts on the press frame itself, like
-        // a native title bar: egui's own drag_started waits for movement, and a late start can miss
-        // Windows' move loop. On Windows the move loop is started directly (see native_drag), which
-        // also works when the window is not focused yet and never touches winit's drag gate.
-        let bar = Rect::from_min_max(rect.min, pos2(right - 6.0, rect.max.y));
-        let drag = ui.interact(bar, ui.scope_id().with("title-drag"), Sense::click_and_drag());
-        #[cfg(target_os = "windows")]
-        let pressed = ctx.input(|i| i.pointer.primary_pressed());
-        #[cfg(target_os = "windows")]
-        let press_pos = ctx.input(|i| i.pointer.press_origin());
-        #[cfg(target_os = "windows")]
-        if pressed && press_pos.is_some_and(|p| bar.contains(p)) {
-            {
-                let p = press_pos.unwrap_or_default();
-                // The resize grips along the top, left and top-left corner sit over the bar; a
-                // press there belongs to resize_grips, not to the title bar.
-                let full = ctx.content_rect();
-                let on_grip = p.x < full.left() + 4.0
-                    || p.y < full.top() + 4.0
-                    || (p.x < full.left() + 12.0 && p.y < full.top() + 12.0);
-                if !on_grip {
-                    let dbl = self.title_press.is_some_and(|(t, q)| {
-                        t.elapsed() <= std::time::Duration::from_millis(500) && (q - p).length() <= 6.0
-                    });
-                    if dbl {
-                        self.title_press = None;
-                        ctx.send_viewport_cmd(egui::ViewportCommand::Maximized(!maximized));
-                    } else {
-                        self.title_press = Some((Instant::now(), p));
-                        self.native_drag(2); // HTCAPTION
-                    }
-                }
-            }
-        }
-        // The native move loop fixes Windows only; retain the previous portable
-        // motion-gated drag on other platforms (including their double-click behavior).
-        #[cfg(not(target_os = "windows"))]
-        if drag.drag_started() && !maximized && ctx.input(|i| i.pointer.is_decidedly_dragging()) {
-            ctx.send_viewport_cmd(egui::ViewportCommand::StartDrag);
-        }
-        #[cfg(not(target_os = "windows"))]
-        if drag.double_clicked() {
-            ctx.send_viewport_cmd(egui::ViewportCommand::Maximized(!maximized));
-        }
-        drag.on_hover_cursor(egui::CursorIcon::Default);
-
-        // The logo and the name, in the app's own type.
-        let mut x = rect.left() + 12.0;
-        if let Some(logo) = self.logo.clone() {
-            let side = 18.0;
-            ui.painter().image(logo.id(), Rect::from_min_size(pos2(x, rect.center().y - side / 2.0), Vec2::splat(side)), Rect::from_min_max(pos2(0.0, 0.0), pos2(1.0, 1.0)), Color32::WHITE);
-            x += side + 8.0;
-        }
-        ui.painter().text(pos2(x, rect.center().y), Align2::LEFT_CENTER, "Tonebox", bold(13.0), mix(text, sub, 0.1));
-
-        // The buttons: the app's rounded chips on hover, light grey for the two window ones and the
-        // theme's error red for close.
-        for (i, (icon, r)) in buttons.iter().enumerate() {
-            let resp = ui.interact(*r, ui.scope_id().with(("window-button", i)), Sense::click()).on_hover_cursor(egui::CursorIcon::PointingHand);
-            let close = *icon == Icon::Close;
-            if resp.hovered() {
-                ui.painter().rect_filled(r.shrink2(vec2(0.0, 2.0)), 6.0, if close { self.c("notification-error") } else { self.c("highlight-elevated") });
-            }
-            let color = if !resp.hovered() {
-                mix(text, sub, 0.3)
-            } else if close {
-                Color32::WHITE
-            } else {
-                text
-            };
-            icons::paint(ui.painter(), Rect::from_center_size(r.center(), Vec2::splat(13.0)), *icon, color);
-            let tip = match *icon {
-                Icon::Minus => "Minimize",
-                Icon::Square => "Maximize",
-                Icon::Restore => "Restore",
-                _ => "Close",
-            };
-            if resp.on_hover_text(tip).clicked() {
-                match *icon {
-                    Icon::Minus => ctx.send_viewport_cmd(egui::ViewportCommand::Minimized(true)),
-                    Icon::Close => ctx.send_viewport_cmd(egui::ViewportCommand::Close),
-                    _ => ctx.send_viewport_cmd(egui::ViewportCommand::Maximized(!maximized)),
-                }
-            }
-        }
-    }
-
     /// Starts Windows' own move or resize loop for the main window from a hit-test code (HTCAPTION
     /// for the title bar, HTLEFT and the like for the resize grips). winit's drag_window and
     /// begin_resize set a gate that is only cleared on WM_EXITSIZEMOVE; when a posted message does
@@ -2461,9 +2353,31 @@ impl TonApp {
 
     fn top_bar(&mut self, ui: &mut Ui) {
         let rect = ui.max_rect();
+        let ctx = ui.ctx().clone();
         let text = self.c("text");
         let sub = self.c("subtext");
-        ui.scope_builder(UiBuilder::new().max_rect(Rect::from_min_max(rect.min + vec2(16.0, 0.0), pos2(rect.left() + 220.0, rect.bottom()))), |ui| {
+        let maximized = ctx.input(|i| i.viewport().maximized.unwrap_or(false));
+
+        // The window buttons share the row with the toolbar, like Spotify's own top bar: close,
+        // maximize or restore and minimize from the right edge in. The hit area is the full bar
+        // height; the icon sits in a rounded chip on hover.
+        let (bw, bh) = (40.0, 28.0);
+        let mut right = rect.right() - 10.0;
+        let mut buttons: Vec<(Icon, Rect)> = Vec::with_capacity(3);
+        for icon in [Icon::Close, if maximized { Icon::Restore } else { Icon::Square }, Icon::Minus] {
+            buttons.push((icon, Rect::from_min_max(pos2(right - bw, rect.top()), pos2(right, rect.bottom()))));
+            right -= bw + 2.0;
+        }
+
+        // Left: the small Tonebox logo, then back and forward.
+        let mut x = rect.left() + 14.0;
+        if let Some(logo) = self.logo.clone() {
+            let side = 18.0;
+            ui.painter().image(logo.id(), Rect::from_min_size(pos2(x, rect.center().y - side / 2.0), Vec2::splat(side)), Rect::from_min_max(pos2(0.0, 0.0), pos2(1.0, 1.0)), Color32::WHITE);
+            x += side + 10.0;
+        }
+        let left_controls = x;
+        ui.scope_builder(UiBuilder::new().max_rect(Rect::from_min_max(pos2(left_controls, rect.top()), pos2(rect.left() + 260.0, rect.bottom()))), |ui| {
             ui.horizontal_centered(|ui| {
                 ui.spacing_mut().item_spacing.x = 4.0;
                 if icon_button(ui, Icon::Back, 32.0, 0.5, if self.back.is_empty() { sub } else { text }, text, !self.back.is_empty()).on_hover_text("Go back").clicked() {
@@ -2479,7 +2393,8 @@ impl TonApp {
         // change both with content and font; a fixed reserved width silently overlays Search.
         let accessories_left = self.nav_accessories(ui, rect, text, sub);
         let desired = 56.0 + (rect.width() * 0.34).clamp(280.0, 474.0);
-        let left_limit = rect.left() + 16.0 + 32.0 * 2.0 + 4.0 + 8.0;
+        let left_end = left_controls + 32.0 * 2.0 + 4.0;
+        let left_limit = left_end + 8.0;
         let right_limit = accessories_left - 8.0;
         let mid = rect.center().x;
         let symmetrical = 2.0 * (mid - left_limit).min(right_limit - mid);
@@ -2522,14 +2437,94 @@ impl TonApp {
             self.go(Route::Search);
         }
 
+        // The empty parts of the bar drag the window: the gaps between the left controls,
+        // Home + Search and the right icons. The drag starts on the press frame itself, like a
+        // native title bar: egui's own drag_started waits for movement, and a late start can miss
+        // Windows' move loop. On Windows the move loop is started directly (see native_drag).
+        let drag_rects = [
+            Rect::from_min_max(pos2(left_end + 6.0, rect.top()), pos2(home.left() - 4.0, rect.bottom())),
+            Rect::from_min_max(pos2(sbox.right() + 4.0, rect.top()), pos2(accessories_left - 4.0, rect.bottom())),
+        ];
+        let mut dragging = false;
+        let mut doubled = false;
+        for (i, dr) in drag_rects.iter().enumerate() {
+            if dr.width() <= 0.0 { continue; }
+            let r = ui.interact(*dr, ui.scope_id().with(("top-drag", i)), Sense::click_and_drag()).on_hover_cursor(egui::CursorIcon::Default);
+            dragging |= r.drag_started();
+            doubled |= r.double_clicked();
+        }
+        #[cfg(target_os = "windows")]
+        let _ = (dragging, doubled);
+        #[cfg(target_os = "windows")]
+        {
+            let pressed = ctx.input(|i| i.pointer.primary_pressed());
+            let press_pos = ctx.input(|i| i.pointer.press_origin());
+            if pressed && press_pos.is_some_and(|q| drag_rects.iter().any(|r| r.contains(q))) {
+                let q = press_pos.unwrap_or_default();
+                // A press on a resize grip belongs to resize_grips, not to the top bar.
+                let full = ctx.content_rect();
+                let on_grip = q.x < full.left() + 4.0 || q.y < full.top() + 4.0 || (q.x < full.left() + 12.0 && q.y < full.top() + 12.0);
+                if !on_grip {
+                    let dbl = self.title_press.is_some_and(|(t, o)| t.elapsed() <= std::time::Duration::from_millis(500) && (o - q).length() <= 6.0);
+                    if dbl {
+                        self.title_press = None;
+                        ctx.send_viewport_cmd(egui::ViewportCommand::Maximized(!maximized));
+                    } else {
+                        self.title_press = Some((Instant::now(), q));
+                        self.native_drag(2); // HTCAPTION
+                    }
+                }
+            }
+        }
+        // The native move loop fixes Windows only; retain the previous portable
+        // motion-gated drag on other platforms (including their double-click behavior).
+        #[cfg(not(target_os = "windows"))]
+        {
+            if dragging && !maximized && ctx.input(|i| i.pointer.is_decidedly_dragging()) {
+                ctx.send_viewport_cmd(egui::ViewportCommand::StartDrag);
+            }
+            if doubled {
+                ctx.send_viewport_cmd(egui::ViewportCommand::Maximized(!maximized));
+            }
+        }
 
+        // The buttons: the app's rounded chips on hover, light grey for the two window ones and the
+        // theme's error red for close.
+        for (i, (icon, r)) in buttons.iter().enumerate() {
+            let resp = ui.interact(*r, ui.scope_id().with(("window-button", i)), Sense::click()).on_hover_cursor(egui::CursorIcon::PointingHand);
+            let close = *icon == Icon::Close;
+            if resp.hovered() {
+                ui.painter().rect_filled(Rect::from_center_size(r.center(), vec2(bw, bh)).shrink2(vec2(0.0, 2.0)), 8.0, if close { self.c("notification-error") } else { self.c("highlight-elevated") });
+            }
+            let color = if !resp.hovered() {
+                mix(text, sub, 0.3)
+            } else if close {
+                Color32::WHITE
+            } else {
+                text
+            };
+            icons::paint(ui.painter(), Rect::from_center_size(r.center(), Vec2::splat(13.0)), *icon, color);
+            let tip = match *icon {
+                Icon::Minus => "Minimize",
+                Icon::Square => "Maximize",
+                Icon::Restore => "Restore",
+                _ => "Close",
+            };
+            if resp.on_hover_text(tip).clicked() {
+                match *icon {
+                    Icon::Minus => ctx.send_viewport_cmd(egui::ViewportCommand::Minimized(true)),
+                    Icon::Close => ctx.send_viewport_cmd(egui::ViewportCommand::Close),
+                    _ => ctx.send_viewport_cmd(egui::ViewportCommand::Maximized(!maximized)),
+                }
+            }
+        }
     }
 
     /// Paint from the right and return the actual leftmost hit area for this frame.
     fn nav_accessories(&mut self, ui: &mut Ui, rect: Rect, text: Color32, sub: Color32) -> f32 {
         // Right side: Spicetify page, Spotify window, account.
         let extra_w = if self.update_available.is_some() { 116.0 } else { 0.0 };
-        let right = Rect::from_min_max(pos2(rect.right() - (if self.script_buttons.is_empty() { 320.0 } else { 390.0 }) - extra_w, rect.top()), pos2(rect.right() - 12.0, rect.bottom()));
+        let right = Rect::from_min_max(pos2(rect.right() - TOPBAR_WIN_W - (if self.script_buttons.is_empty() { 320.0 } else { 390.0 }) - extra_w, rect.top()), pos2(rect.right() - TOPBAR_WIN_W, rect.bottom()));
         ui.scope_builder(UiBuilder::new().max_rect(right).layout(egui::Layout::right_to_left(egui::Align::Center)), |ui| {
             ui.spacing_mut().item_spacing.x = 6.0;
             let initial = self.info.as_ref().and_then(|i| i.user.chars().next()).unwrap_or('?').to_uppercase().to_string();
@@ -2554,11 +2549,14 @@ impl TonApp {
                     }
                 });
             }
-            // The one way in to the reporter: the bug icon from Craft Anything's reporter.
-            let bug_resp = icon_button(ui, Icon::Bug, 32.0, 0.58, if self.route == Route::Report { self.c("accent") } else { sub }, text, true)
-                .on_hover_text("Send logs as a GitHub Issue");
-            if bug_resp.clicked() {
-                self.go(Route::Report);
+            // The one way in to the reporter: the bug icon from Craft Anything's reporter. In a
+            // narrow window the bar keeps room for Home + Search and leaves this icon out.
+            if rect.width() >= 900.0 {
+                let bug_resp = icon_button(ui, Icon::Bug, 32.0, 0.58, if self.route == Route::Report { self.c("accent") } else { sub }, text, true)
+                    .on_hover_text("Send logs as a GitHub Issue");
+                if bug_resp.clicked() {
+                    self.go(Route::Report);
+                }
             }
             // One way in to the settings and extra tools: "Make it yours". Its rows open the
             // Spicetify themes, the Extensions page, Spotify's own window and Extras, so no text
@@ -3315,9 +3313,8 @@ impl TonApp {
         let gap = sh.gap;
         let panel_frame = Frame::new().fill(self.panel_fill()).corner_radius(CornerRadius::same(sh.radius));
         let half = (gap / 2.0) as i8;
-        let title_fill = self.c("main");
-        egui::Panel::top("titlebar").exact_size(TITLE_HEIGHT).frame(Frame::NONE.fill(title_fill)).show(ui, |ui| self.title_bar(ui));
-        egui::Panel::top("nav").exact_size(NAV_HEIGHT).frame(Frame::NONE.fill(if self.port_sienna() {self.c("main-elevated")} else if self.catalog_family()=="Matte" {self.theme_role("topbar","main-elevated")} else {Color32::TRANSPARENT})).show(ui, |ui| { if self.catalog_family()=="Matte" {let r=ui.max_rect();ui.painter().line_segment([r.left_bottom(),r.right_bottom()],Stroke::new(2.,self.theme_role("topbar-border","border-inactive")));} self.top_bar(ui); self.expressive_frame(ui,"Nav"); });
+        let top_fill = if self.port_sienna() {self.c("main-elevated")} else if self.catalog_family()=="Matte" {self.theme_role("topbar","main-elevated")} else {Color32::TRANSPARENT};
+        egui::Panel::top("topbar").exact_size(TOPBAR_HEIGHT).frame(Frame::NONE.fill(top_fill)).show(ui, |ui| { if self.catalog_family()=="Matte" {let r=ui.max_rect();ui.painter().line_segment([r.left_bottom(),r.right_bottom()],Stroke::new(2.,self.theme_role("topbar-border","border-inactive")));} self.top_bar(ui); self.expressive_frame(ui,"Nav"); });
         // Full App Display takes the player bar away: the view has its own controls, and the close
         // button or Escape brings the bar back.
         let full_open = fullscreen::view_open(self.fullscreen_open, fullscreen::extension_on(&self.setup));
