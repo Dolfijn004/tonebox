@@ -455,7 +455,7 @@ fn rich_presence_settings_render_off_by_default_and_show_privacy_options_only_af
 fn discord_section(app: &mut TonApp, ui: &mut Ui, text: Color32, sub: Color32) {
     heading(ui, "Discord · Now playing", sub);
     let mut changed=false;
-    if let Some(v)=toggle_row(ui,"Share on Discord","Show the song you play on your Discord profile. Off by default.",app.settings.discord.enabled,text,sub,app.c("accent")) {
+    if let Some(v)=toggle_row(ui,"Share on Discord","Share the current title, artists, album, cover and playback time with people who can see your Discord activity. Off by default.",app.settings.discord.enabled,text,sub,app.c("accent")) {
         app.settings.discord.enabled=v; changed=true;
     }
     if app.settings.discord.enabled {
