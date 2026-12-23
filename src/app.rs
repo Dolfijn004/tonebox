@@ -399,6 +399,25 @@ enum Route {
     Settings,
 }
 
+/// What happens after the unsaved-changes question about the CSS editor.
+#[derive(Clone, PartialEq, Debug)]
+enum CssAction {
+    Navigate(Route),
+    SwitchTab(u8),
+    LoadSnippet { name: String, text: String },
+    DeleteSnippet(String),
+    ReplaceText(String),
+    CloseWindow,
+}
+
+/// An open question about the CSS editor: unsaved changes, overwriting a snippet, or deleting one.
+#[derive(Clone, PartialEq, Debug)]
+enum CssPrompt {
+    Unsaved(CssAction),
+    Overwrite(String),
+    Delete(String),
+}
+
 #[derive(Clone, Copy, PartialEq)]
 enum RightMode {
     NowPlaying,
@@ -509,6 +528,19 @@ pub struct TonApp {
     // The person's own CSS and JavaScript (see custom.rs).
     css_text: String,
     css_saved: String,
+    /// What the editor's text is compared with to tell whether there are unsaved changes: the
+    /// last loaded/saved snippet, or the active custom.css.
+    css_baseline: String,
+    /// The saved snippet the editor was last loaded from or saved to, if any.
+    css_snippet: Option<String>,
+    /// Draft name for saving the editor's CSS as a snippet.
+    css_name: String,
+    css_snippets: Vec<String>,
+    css_snippets_stamp: Option<SystemTime>,
+    /// Last snippet error, shown under the editor until the next successful action.
+    css_error: Option<String>,
+    /// An open confirmation about the CSS editor (unsaved changes, overwrite, delete).
+    css_prompt: Option<CssPrompt>,
     js_text: String,
     js_saved: String,
     js_stamp: Option<SystemTime>,
@@ -782,6 +814,13 @@ impl TonApp {
             dup_prompt: None,
             css_text: String::new(),
             css_saved: String::new(),
+            css_baseline: String::new(),
+            css_snippet: None,
+            css_name: String::new(),
+            css_snippets: Vec::new(),
+            css_snippets_stamp: None,
+            css_error: None,
+            css_prompt: None,
             js_text: String::new(),
             js_saved: String::new(),
             js_stamp: None,
@@ -1258,8 +1297,10 @@ impl TonApp {
         };
         // The person's own CSS goes over the theme, and their script's colours over that.
         if let Ok(text) = std::fs::read_to_string(custom::css_path()) {
-            if self.css_text == self.css_saved {
+            // Follow an outside edit only when the editor shows the active CSS, not a loaded snippet.
+            if self.css_text == self.css_saved && self.css_snippet.is_none() {
                 self.css_text = text.clone();
+                self.css_baseline = text.clone();
             }
             self.css_saved = text;
         }
@@ -1382,6 +1423,17 @@ impl TonApp {
     }
 
     fn go(&mut self, r: Route) {
+        // Leaving the CSS editor with unsaved text asks first; the route change waits for the answer.
+        if self.route == Route::Customize && r != Route::Customize && self.css_unsaved() {
+            if self.css_prompt.is_none() {
+                self.css_prompt = Some(CssPrompt::Unsaved(CssAction::Navigate(r)));
+            }
+            return;
+        }
+        self.go_now(r);
+    }
+
+    fn go_now(&mut self, r: Route) {
         if self.route != r {
             self.back.push(std::mem::replace(&mut self.route, r.clone()));
             self.fwd.clear();
@@ -3426,6 +3478,13 @@ impl eframe::App for TonApp {
             trace(&format!("frame {}", self.frame));
         }
         self.pump(&ctx);
+        // Closing the window with unsaved CSS asks first; the close waits for the answer.
+        if ctx.input(|i| i.viewport().close_requested()) && self.css_unsaved() {
+            ctx.send_viewport_cmd(egui::ViewportCommand::CancelClose);
+            if self.css_prompt.is_none() {
+                self.css_prompt = Some(CssPrompt::Unsaved(CssAction::CloseWindow));
+            }
+        }
         // The full screen belongs to its extension: switching that off closes the view at once,
         // whether the switch was in this window, in Spotify's Marketplace or in a file.
         if self.fullscreen_open && !fullscreen::extension_on(&self.setup) {
@@ -3451,6 +3510,7 @@ impl eframe::App for TonApp {
         self.playlist_dialog(&ctx);
         self.dup_dialog(&ctx);
         self.update_dialog(&ctx);
+        self.customize_dialog(&ctx);
         self.device_panel(&ctx);
         panel::draw(self, &ctx);
         // Full App Display: the screen-filling view of the song, above the panels and below the
@@ -4023,6 +4083,13 @@ impl TonApp {
             dup_prompt: None,
             css_text: String::new(),
             css_saved: String::new(),
+            css_baseline: String::new(),
+            css_snippet: None,
+            css_name: String::new(),
+            css_snippets: Vec::new(),
+            css_snippets_stamp: None,
+            css_error: None,
+            css_prompt: None,
             js_text: String::new(),
             js_saved: String::new(),
             js_stamp: None,
