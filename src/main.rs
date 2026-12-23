@@ -18,6 +18,7 @@ mod lyrics_view;
 mod mini;
 mod recommend;
 mod report;
+mod rich_presence;
 mod stats;
 mod timers;
 // The player setup is shared with the setup program, so both do the same thing.

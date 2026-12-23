@@ -11,7 +11,7 @@ use serde_json::{Value, json};
 use tungstenite::{Message, WebSocket};
 
 const HELPER: &str = include_str!("bridge.js");
-pub const HELPER_VERSION: u32 = 17;
+pub const HELPER_VERSION: u32 = 18;
 pub const DEFAULT_PORT: u16 = 9222;
 /// The player is read when something is due, not on a fast timer: right after a command, just
 /// after the playing track (or ad) should end, and otherwise every STATE_IDLE_MS (to catch changes
@@ -34,6 +34,11 @@ pub struct Named {
 
 #[derive(Clone, Debug, Default, Deserialize, Serialize)]
 pub struct PlayerState {
+    // Never persist Discord-specific personal data in Tonebox's startup cache.
+    #[serde(default, skip_serializing)]
+    pub private_session: Option<bool>,
+    #[serde(default, skip_serializing)]
+    pub profile_image: String,
     pub playing: bool,
     pub pos: f64,
     pub dur: f64,
@@ -216,6 +221,7 @@ pub enum Cmd {
     /// The lyrics page is open (true) or closed (false). While it is open the player's own
     /// position is read LYRICS_POLL_MS apart, so the line that lights up follows the song.
     LyricsWatch(bool),
+    PresenceWatch(bool, bool),
     /// Run the person's own script in the engine (again after every reconnect), or stop it (None).
     UserScript(Option<String>),
     /// A script's menu item or button was used: its id and the song (or nothing).
@@ -342,7 +348,7 @@ impl Bridge {
         let (evt_tx, rx) = channel::<Evt>();
         std::thread::Builder::new()
             .name("spotify-bridge".into())
-            .spawn(move || Worker { port, sock: None, next_id: 1, evt: evt_tx, repaint: Box::new(repaint), next_state: Instant::now(), track: String::new(), queue_due: true, last_key: String::new(), last_pos: 0.0, last_at: Instant::now(), user_js: None, user_poll: Instant::now(), user_gen: Value::Null, keep_min: false, min_check: Instant::now(), lyrics_watch: false }.run(cmd_rx))
+            .spawn(move || Worker { port, sock: None, next_id: 1, evt: evt_tx, repaint: Box::new(repaint), next_state: Instant::now(), track: String::new(), queue_due: true, last_key: String::new(), last_pos: 0.0, last_at: Instant::now(), user_js: None, user_poll: Instant::now(), user_gen: Value::Null, keep_min: false, min_check: Instant::now(), lyrics_watch: false, presence_watch: (false,false) }.run(cmd_rx))
             .expect("bridge thread");
         Bridge { tx, rx }
     }
@@ -373,6 +379,7 @@ struct Worker {
     min_check: Instant,
     /// The lyrics page is open: read the position often, so a line lights up on time.
     lyrics_watch: bool,
+    presence_watch: (bool,bool),
 }
 
 /// How often the worker checks the engine window is still minimized (ms).
@@ -520,6 +527,10 @@ impl Worker {
             Cmd::Lyrics => {
                 let r = self.call("lyrics()").and_then(|v| serde_json::from_value::<crate::lyrics::Lyrics>(v).map_err(|e| e.to_string()));
                 self.emit(Evt::Lyrics(r));
+            }
+            Cmd::PresenceWatch(on, portrait) => {
+                self.presence_watch=(on,portrait);
+                self.last_key.clear(); self.next_state=Instant::now();
             }
             Cmd::LyricsWatch(on) => {
                 self.lyrics_watch = on;
@@ -700,7 +711,8 @@ impl Worker {
     }
 
     fn poll_state(&mut self) -> Result<(), String> {
-        let v = self.call("state()")?;
+        let (watch, portrait)=self.presence_watch;
+        let v = self.call(if watch { if portrait {"state(true,true)"} else {"state(true,false)"} } else {"state()"})?;
         let mut v = v;
         // camelCase restriction flags -> snake_case fields.
         if let Some(o) = v.as_object_mut() {
@@ -727,11 +739,12 @@ impl Worker {
         // Nothing changed (paused, same track): don't wake the window up for it.
         let mut v = serde_json::to_value(&st).unwrap_or_default();
         v["pos"] = Value::Null;
+        if self.presence_watch.0 {v["private_session"]=json!(st.private_session);v["profile_image"]=json!(st.profile_image);}
         let key = v.to_string();
         // While playing, the window moves the bar itself; only a jump (a seek made elsewhere) counts.
         let expected = self.last_pos + if st.playing { self.last_at.elapsed().as_secs_f64() * 1000.0 } else { 0.0 };
         let drift = if self.lyrics_watch { LYRICS_DRIFT_MS } else { 1500.0 };
-        if key == self.last_key && (st.pos - expected).abs() < drift {
+        if key == self.last_key && (st.pos - expected).abs() < drift && (!self.presence_watch.0 || self.last_at.elapsed() < Duration::from_secs(8)) {
             return Ok(());
         }
         self.last_key = key;

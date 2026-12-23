@@ -2,7 +2,29 @@
 // It only reads Spotify's own state and calls Spotify's own player functions,
 // so Spotify's engine keeps doing the streaming, the ads and the rules.
 window.__tonebox = (() => {
-  const V = 17;
+  const V = 18;
+  // Only watch Spotify's own privacy switch when Discord sharing is enabled.
+  let privateSession = null, unwatch = null, generation = 0;
+  function presenceFields(watch, portrait) {
+    if (!watch) {
+      ++generation;
+      try { unwatch?.(); } catch (_) {}
+      unwatch = null; privateSession = null;
+      return {};
+    }
+    if (!unwatch) {
+      const current = ++generation;
+      privateSession = null;
+      try {
+        const cancel = Spicetify.Platform.PrivateSessionAPI?.subscribeToPrivateSession?.(value => {
+          if (current === generation) privateSession = typeof value === "boolean" ? value : null;
+        });
+        if (typeof cancel === "function") unwatch = cancel;
+      } catch (_) { privateSession = null; }
+    }
+    const images = portrait && privateSession === false && Spicetify.Platform.initialUser?.images;
+    return { private_session: privateSession, profile_image: firstImg(images) };
+  }
   const img = (u) => {
     if (!u) return "";
     if (u.startsWith("spotify:image:")) return "https://i.scdn.co/image/" + u.slice(14);
@@ -128,7 +150,7 @@ window.__tonebox = (() => {
         apps: Spicetify.Config?.custom_apps || [],
       };
     },
-    state() {
+    state(watch = false, portrait = false) {
       // An engine whose Spicetify part did not load has no Platform: that is a broken engine, and
       // the window says so. A page that simply has nothing playing has a player without data yet;
       // that is not an error, it is "nothing playing".
@@ -147,6 +169,7 @@ window.__tonebox = (() => {
       const md = it.metadata || {};
       const r = d.restrictions || {};
       return {
+        ...presenceFields(watch, portrait),
         playing: !!safe(() => P.isPlaying(), false),
         pos: safe(() => P.getProgress(), 0) || 0,
         dur: safe(() => P.getDuration(), 0) || 0,

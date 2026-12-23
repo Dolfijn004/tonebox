@@ -198,6 +198,7 @@ pub const SPLASH_FADE_S: f32 = 0.35;
 #[derive(Serialize, Deserialize, Clone)]
 #[serde(default)]
 struct Settings {
+    discord: crate::rich_presence::Preferences,
     theme: String,
     scheme: String,
     /// The built-in Tonebox theme in use; empty means a Spicetify theme is in use.
@@ -244,7 +245,7 @@ struct Settings {
 }
 impl Default for Settings {
     fn default() -> Self {
-        Settings { theme: String::new(), scheme: String::new(), builtin: String::new(), follow_spicetify: true, show_npv: true, show_left: true, lib_sort: String::new(), lib_pinned: vec![], cover_glow: true, right_w: RIGHT_DEFAULT, auto_start: true, hide_engine: true, quit_engine: true, lean_engine: true, custom_css: true, custom_js: false, auto_check_updates: true, skipped_version: String::new(), last_version: String::new(), update_checked_at: 0, update_last_result: String::new(), lyrics_window: false, lyrics_window_rect: [0.0, 0.0, 520.0, 720.0], mini_player: false, mini_rect: [0.0, 0.0, 368.0, 132.0] }
+        Settings { discord: Default::default(), theme: String::new(), scheme: String::new(), builtin: String::new(), follow_spicetify: true, show_npv: true, show_left: true, lib_sort: String::new(), lib_pinned: vec![], cover_glow: true, right_w: RIGHT_DEFAULT, auto_start: true, hide_engine: true, quit_engine: true, lean_engine: true, custom_css: true, custom_js: false, auto_check_updates: true, skipped_version: String::new(), last_version: String::new(), update_checked_at: 0, update_last_result: String::new(), lyrics_window: false, lyrics_window_rect: [0.0, 0.0, 520.0, 720.0], mini_player: false, mini_rect: [0.0, 0.0, 368.0, 132.0] }
     }
 }
 /// TONEBOX_TRACE=1 prints start-up timings (since the process started) for measuring, and every
@@ -449,6 +450,7 @@ impl FrameProbe {
 pub struct TonApp {
     setup: SpicetifySetup,
     settings: Settings,
+    presence: crate::rich_presence::Service,
     pal: Palette,
     theme_stamp: Option<SystemTime>,
     theme_checked: Instant,
@@ -709,6 +711,7 @@ impl TonApp {
             }
         });
         let mut app = TonApp {
+            presence: Default::default(),
             pal: Palette::default_dark(),
             theme_stamp: None,
             theme_checked: Instant::now(),
@@ -1000,6 +1003,13 @@ impl TonApp {
         }
         app.apply_theme(&cc.egui_ctx);
         app
+    }
+
+    fn set_presence_options(&mut self) {
+        let on=self.settings.discord.enabled && self.settings.discord.id().is_some() && self.screenshot.is_none();
+        self.bridge.send(Cmd::PresenceWatch(on,on && self.settings.discord.avatar));
+        // Wait for a new live snapshot; never reuse cached account or song data.
+        self.presence.sync(&self.settings.discord,None);
     }
 
     fn save_cache(&self) {
@@ -1596,6 +1606,7 @@ impl TonApp {
                         self.engine_ready = false;
                     }
                     self.conn = c;
+                    self.set_presence_options();
                 }
                 Evt::Info(i) => {
                     self.info = Some(i);
@@ -1607,6 +1618,9 @@ impl TonApp {
                         trace("player ready");
                     }
                     self.engine_ready = true;
+                    if self.screenshot.is_none() && self.conn == Conn::Connected {
+                        self.presence.sync(&self.settings.discord,Some((&s,s.pos)));
+                    }
                     self.engine_deadline = None;
                     self.engine_recoveries = 0;
                     self.just_updated = false;
@@ -1687,6 +1701,7 @@ impl TonApp {
                 }
                 Evt::Notice(n) => self.notify(n),
                 Evt::Broken(r) => {
+                    if r.is_some() {self.presence.sync(&self.settings.discord,None);}
                     // The engine answers but its Spicetify part did not load, or it works again.
                     // Either way the window says it at once, with one button that repairs it.
                     match r {
@@ -3582,6 +3597,7 @@ impl TonApp {
         let (word_out, _word_in) = std::sync::mpsc::channel();
         let (_word_tx, word_back) = std::sync::mpsc::channel();
         TonApp {
+            presence: Default::default(),
             pal: Palette::default_dark(),
             theme_stamp: None,
             theme_checked: Instant::now(),

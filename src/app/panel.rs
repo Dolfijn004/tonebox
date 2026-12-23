@@ -85,6 +85,7 @@ pub fn draw(app: &mut TonApp, ctx: &egui::Context) {
 
                     extras(app, ui, text, sub);
 
+                    discord_section(app, ui, text, sub);
                     heading(ui, "Window", sub);
                     let mut save = false;
                     if let Some(v) = toggle_row(ui, "Your Library", "The list of playlists on the left.", app.settings.show_left, text, sub, app.c("accent")) {
@@ -431,4 +432,46 @@ fn shortcuts(ui: &mut Ui, text: Color32, sub: Color32, el: Color32) {
             ui.label(egui::RichText::new(*what).font(regular(12.0)).color(sub));
         });
     }
+}
+
+#[cfg(test)]
+#[test]
+fn rich_presence_settings_render_off_by_default_and_show_privacy_options_only_after_opt_in() {
+    fn texts(s: &egui::Shape, out: &mut Vec<String>) {
+        match s {egui::Shape::Text(t) => out.push(t.galley.text().into()),egui::Shape::Vec(v)=>for sh in v {texts(sh,out)},_=>{}}
+    }
+    let ctx=egui::Context::default();
+    let mut app=TonApp::test_app(&ctx);
+    assert!(!app.settings.discord.enabled);
+    for on in [false,true] {
+        app.settings.discord.enabled=on;
+        let result=ctx.run_ui(egui::RawInput::default(),|ui|discord_section(&mut app,ui,Color32::WHITE,Color32::GRAY));
+        let mut labels=Vec::new();for sh in result.shapes {texts(&sh.shape,&mut labels);}
+        assert!(labels.iter().any(|s|s=="Share on Discord"),"{labels:?}");
+        assert_eq!(labels.iter().any(|s|s=="Use my Spotify portrait"),on);
+        assert_eq!(labels.iter().any(|s|s.contains("not a synced session")),on);
+    }
+}
+fn discord_section(app: &mut TonApp, ui: &mut Ui, text: Color32, sub: Color32) {
+    heading(ui, "Discord · Now playing", sub);
+    let mut changed=false;
+    if let Some(v)=toggle_row(ui,"Share on Discord","Show the song you play on your Discord profile. Off by default.",app.settings.discord.enabled,text,sub,app.c("accent")) {
+        app.settings.discord.enabled=v; changed=true;
+    }
+    if app.settings.discord.enabled {
+        if let Some(v)=toggle_row(ui,"Use my Spotify portrait","Use your public profile photo instead of the album cover.",app.settings.discord.avatar,text,sub,app.c("accent")) {
+            app.settings.discord.avatar=v; changed=true;
+        }
+        let id_missing=app.settings.discord.id().is_none();
+        egui::CollapsingHeader::new("Discord application ID").default_open(id_missing).show(ui,|ui|{
+            let edit=ui.add(egui::TextEdit::singleline(&mut app.settings.discord.application_id).char_limit(20).hint_text("Public application ID"));
+            if edit.changed() { changed=true; }
+        });
+        let line=if id_missing {"Enter the public ToneBox application ID, not a token."}
+            else if app.presence.status().is_empty() {"Ready. Play a public track in Spotify with Discord desktop open."}
+            else {app.presence.status()};
+        ui.label(egui::RichText::new(line).font(regular(12.0)).color(sub));
+        ui.label(egui::RichText::new("Paused, private and local tracks stay off your card. Friends get a Spotify link, not a synced session.").font(regular(11.0)).color(sub));
+    }
+    if changed {app.set_presence_options();app.save_settings();}
 }
