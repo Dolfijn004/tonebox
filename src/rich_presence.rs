@@ -14,7 +14,7 @@ mod ipc;
 /// Public application identity, not a Discord token. Override for development builds.
 pub const DEFAULT_ID: &str = match option_env!("TONEBOX_DISCORD_APP_ID") {
     Some(id) => id,
-    None => "",
+    None => "1585278778547118163",
 };
 pub const DOWNLOAD: &str = "https://github.com/GekkeTovie/tonebox/releases/latest";
 

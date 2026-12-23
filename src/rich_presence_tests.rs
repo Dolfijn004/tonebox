@@ -257,3 +257,12 @@ fn worker_recovers_coalesces_throttles_and_clears_on_silence_without_live_discor
     drop(tx);
     thread.join().unwrap();
 }
+
+#[test]
+fn official_application_id_works_out_of_the_box_without_enabling_sharing() {
+    let p = Preferences::default();
+    let default = option_env!("TONEBOX_DISCORD_APP_ID").unwrap_or("1585278778547118163");
+    assert_eq!(p.id(), Some(default));
+    assert!(!p.enabled);
+    assert!(!p.avatar);
+}

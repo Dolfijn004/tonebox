@@ -8,7 +8,7 @@ With a public Spotify track playing, friends get a **Listening** card with the a
 
 ## App identity
 
-A release should bundle the owner's public **Discord Application ID** (override at build time with `TONEBOX_DISCORD_APP_ID`). Developers can override it locally under **Discord application ID** in the panel. This must be the ToneBox application from the [Developer Portal](https://discord.com/developers/applications); never paste a bot token or client secret. The portal name and icon control the application's branding. No bot, redirect URL, token or OAuth flow is needed for the local presence. The clean square `assets/tonebox-512.png` is suitable for the application icon.
+Official builds include ToneBox's public **Discord Application ID** `1585278778547118163` (override at build time with `TONEBOX_DISCORD_APP_ID`). Developers can override it locally under **Discord application ID** in the panel. This must be the ToneBox application from the [Developer Portal](https://discord.com/developers/applications); never paste a bot token or client secret. The portal name and icon control the application's branding. No bot, redirect URL, token or OAuth flow is needed for the local presence. The clean square `assets/tonebox-512.png` is suitable for the application icon.
 
 ## Verification
 
