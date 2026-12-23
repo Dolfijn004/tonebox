@@ -52,6 +52,8 @@ mod queue_tests;
 mod marketplace_capture;
 #[cfg(test)]
 mod theme_centering_tests;
+#[cfg(test)]
+mod native_window_tests;
 
 /// Volume change per mouse-wheel notch over the volume bar (5%, half the Ctrl+arrow step).
 const VOLUME_WHEEL_STEP: f32 = 0.05;
@@ -2296,10 +2298,12 @@ impl TonApp {
         // also works when the window is not focused yet and never touches winit's drag gate.
         let bar = Rect::from_min_max(rect.min, pos2(right - 6.0, rect.max.y));
         let drag = ui.interact(bar, ui.scope_id().with("title-drag"), Sense::click_and_drag());
+        #[cfg(target_os = "windows")]
         let pressed = ctx.input(|i| i.pointer.primary_pressed());
+        #[cfg(target_os = "windows")]
         let press_pos = ctx.input(|i| i.pointer.press_origin());
+        #[cfg(target_os = "windows")]
         if pressed && press_pos.is_some_and(|p| bar.contains(p)) {
-            #[cfg(target_os = "windows")]
             {
                 let p = press_pos.unwrap_or_default();
                 // The resize grips along the top, left and top-left corner sit over the bar; a
@@ -2321,10 +2325,12 @@ impl TonApp {
                     }
                 }
             }
-            #[cfg(not(target_os = "windows"))]
-            if !maximized {
-                ctx.send_viewport_cmd(egui::ViewportCommand::StartDrag);
-            }
+        }
+        // The native move loop fixes Windows only; retain the previous portable
+        // motion-gated drag on other platforms (including their double-click behavior).
+        #[cfg(not(target_os = "windows"))]
+        if drag.drag_started() && !maximized && ctx.input(|i| i.pointer.is_decidedly_dragging()) {
+            ctx.send_viewport_cmd(egui::ViewportCommand::StartDrag);
         }
         #[cfg(not(target_os = "windows"))]
         if drag.double_clicked() {
