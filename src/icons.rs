@@ -29,6 +29,14 @@ pub enum Icon {
     Check,
     NowPlaying,
     Pin,
+    Unpin,
+    ExternalLink,
+    Link,
+    Duplicate,
+    Edit,
+    Trash,
+    Artist,
+    Album,
     /// </> : the person's own CSS and JavaScript.
     Code,
     /// Bug / diagnostics icon for the one-click GitHub log reporter.
@@ -201,8 +209,42 @@ pub fn paint(p: &Painter, rect: Rect, icon: Icon, color: Color32) {
             p.rect_stroke(Rect::from_min_max(r.lerp_inside(vec2(0.08, 0.14)), r.lerp_inside(vec2(0.92, 0.86))), 2.0, s, eframe::egui::StrokeKind::Middle);
             p.rect_filled(Rect::from_min_max(r.lerp_inside(vec2(0.56, 0.28)), r.lerp_inside(vec2(0.8, 0.72))), 1.0, color);
         }
-        Icon::Pin => {
-            p.add(Shape::convex_polygon(pts(r, &[(0.5, 0.95), (0.25, 0.5), (0.35, 0.1), (0.65, 0.1), (0.75, 0.5)]), color, Stroke::NONE));
+        Icon::Pin | Icon::Unpin => {
+            // Angled thumbtack, with a strike-through for the inverse state.
+            let line = |points: &[(f32, f32)]| { p.add(Shape::line(pts(r, points), s)); };
+            line(&[(0.54,0.12),(0.85,0.43),(0.72,0.44),(0.56,0.63),(0.57,0.75),(0.25,0.43),(0.38,0.43),(0.55,0.24),(0.54,0.12)]);
+            line(&[(0.41,0.59),(0.15,0.87)]);
+            if icon == Icon::Unpin { line(&[(0.12,0.13),(0.88,0.88)]); }
+        }
+        Icon::ExternalLink => {
+            p.add(Shape::line(pts(r, &[(0.43,0.23),(0.19,0.23),(0.19,0.81),(0.77,0.81),(0.77,0.56)]), s));
+            p.add(Shape::line(pts(r, &[(0.49,0.15),(0.85,0.15),(0.85,0.51)]), s));
+            p.add(Shape::line(pts(r, &[(0.40,0.60),(0.83,0.17)]), s));
+        }
+        Icon::Link => {
+            p.add(Shape::line(pts(r, &[(0.39,0.50),(0.28,0.60),(0.27,0.69),(0.33,0.76),(0.43,0.75),(0.56,0.62)]), s));
+            p.add(Shape::line(pts(r, &[(0.45,0.38),(0.59,0.24),(0.69,0.24),(0.76,0.31),(0.75,0.41),(0.63,0.53)]), s));
+            p.add(Shape::line(pts(r, &[(0.39,0.62),(0.62,0.39)]), s));
+        }
+        Icon::Duplicate => {
+            p.rect_stroke(Rect::from_min_max(r.lerp_inside(vec2(0.33,0.34)),r.lerp_inside(vec2(0.84,0.87))),w*0.06,s,eframe::egui::StrokeKind::Middle);
+            p.add(Shape::line(pts(r,&[(0.63,0.21),(0.63,0.14),(0.16,0.14),(0.16,0.63),(0.22,0.63)]),s));
+        }
+        Icon::Edit => {
+            p.add(Shape::line(pts(r,&[(0.17,0.84),(0.25,0.59),(0.68,0.16),(0.85,0.32),(0.42,0.75),(0.17,0.84)]),s));
+        }
+        Icon::Trash => {
+            p.add(Shape::line(pts(r,&[(0.18,0.30),(0.82,0.30)]),s));
+            p.add(Shape::line(pts(r,&[(0.39,0.17),(0.61,0.17)]),s));
+            p.add(Shape::line(pts(r,&[(0.27,0.38),(0.31,0.82),(0.69,0.82),(0.73,0.38)]),s));
+        }
+        Icon::Artist => {
+            p.circle_stroke(r.lerp_inside(vec2(0.5,0.30)),w*0.16,s);
+            p.add(Shape::line(pts(r,&[(0.15,0.82),(0.20,0.66),(0.33,0.56),(0.67,0.56),(0.80,0.66),(0.85,0.82)]),s));
+        }
+        Icon::Album => {
+            p.circle_stroke(r.center(),w*0.37,s);
+            p.circle_filled(r.center(),w*0.08,color);
         }
         Icon::Code => {
             p.line_segment([r.lerp_inside(vec2(0.3, 0.25)), r.lerp_inside(vec2(0.08, 0.5))], s);

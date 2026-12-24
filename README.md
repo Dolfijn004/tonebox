@@ -207,6 +207,8 @@ The reporter needs a GitHub login once. It uses `github_token` in `log-reporter.
 | `Ctrl+N` | New playlist |
 | `Escape` | Leave full screen, then clear the selection |
 
+Inside a context menu, **Alt+P** pins or unpins, **Alt+O** opens the playlist in Spotify, and **Alt+C** copies the item's link, where those actions are shown. These keys act on the right-clicked item, not the currently playing or selected track. Delete and removal have no menu shortcut.
+
 </details>
 
 <details>

@@ -50,6 +50,8 @@ mod marketplace_browser;
 #[cfg(test)]
 mod queue_tests;
 #[cfg(test)]
+mod context_menu_tests;
+#[cfg(test)]
 mod marketplace_capture;
 #[cfg(test)]
 mod theme_centering_tests;
@@ -1592,9 +1594,9 @@ impl TonApp {
 
     /// The "Add to playlist" submenu shared by song rows and the now-playing bar.
     fn add_to_playlist_menu(&mut self, ui: &mut Ui, uri: &str, name: &str) {
-        ui.menu_button("Add to playlist", |ui| {
+        ui.menu_button(menu_atoms(Icon::Library, "Add to playlist"), |ui| {
             ui.set_min_width(200.0);
-            if ui.button("New playlist").clicked() {
+            if menu_action(ui, Icon::Plus, "New playlist", None, true).clicked() {
                 self.new_playlist = Some((name.to_string(), vec![uri.to_string()]));
                 ui.close();
             }
@@ -1605,7 +1607,7 @@ impl TonApp {
             }
             egui::ScrollArea::vertical().max_height(360.0).show(ui, |ui| {
                 for pl in lists {
-                    if ui.button(&pl.name).clicked() {
+                    if menu_action(ui, Icon::Library, &pl.name, None, true).clicked() {
                         self.add_to_playlist(&pl, vec![uri.to_string()]);
                         ui.close();
                     }
@@ -1618,13 +1620,13 @@ impl TonApp {
     fn liked_menu_item(&mut self, ui: &mut Ui, uri: &str) {
         match self.is_liked(uri) {
             Some(true) => {
-                if ui.button("Remove from your Liked Songs").clicked() {
+                if menu_action(ui, Icon::HeartFilled, "Remove from your Liked Songs", None, true).clicked() {
                     self.edit("libRemove", json!(uri), "Removed from Liked Songs", &[LIKED]);
                     ui.close();
                 }
             }
             Some(false) => {
-                if ui.button("Save to your Liked Songs").clicked() {
+                if menu_action(ui, Icon::Heart, "Save to your Liked Songs", None, true).clicked() {
                     self.edit("libAdd", json!(uri), "Added to Liked Songs", &[LIKED]);
                     ui.close();
                 }
@@ -2241,8 +2243,8 @@ impl TonApp {
     }
 
     fn shortcuts(&mut self, ctx: &egui::Context) {
-        if ctx.egui_wants_keyboard_input() {
-            return;
+        if ctx.egui_wants_keyboard_input() || egui::Popup::is_any_open(ctx) {
+            return; // Foreground menus own navigation; do not act on a different selected row.
         }
         let input = ctx.input(|i| i.clone());
         let pressed = |k: Key, m: Modifiers| input.events.iter().any(|e| matches!(e, egui::Event::Key { key, pressed: true, modifiers, .. } if *key == k && modifiers.matches_logically(m)));
@@ -2962,24 +2964,31 @@ impl TonApp {
     /// The context menu shared by every album, artist, playlist and podcast card (Home,
     /// shelves, search results, Discography), so a card offers the same actions everywhere.
     fn card_menu(&mut self, ui: &mut Ui, c: &Card) {
-        if ui.button("Play").clicked() {
+        if menu_action(ui, Icon::Play, "Play", None, true).clicked() {
             self.play(&c.uri, None);
             ui.close();
         }
-        if ui.button("Open").clicked() {
+        if menu_action(ui, Icon::Forward, "Open", None, true).clicked() {
             self.go(Route::Open(c.uri.clone()));
             ui.close();
         }
         if c.kind != "collection" {
+            if let Some(canonical) = made_for_you::playlist_uri(&c.uri) {
+                if menu_action(ui, Icon::ExternalLink, "Open on Spotify", menu_key(Key::O), true).clicked() {
+                    let url = format!("https://open.spotify.com/playlist/{}", &canonical["spotify:playlist:".len()..]);
+                    ui.ctx().open_url(egui::OpenUrl::new_tab(url));
+                    ui.close();
+                }
+            }
             if let Some(link) = card_link(c) {
-                ui.menu_button("Share", |ui| {
-                    if ui.button("Copy link").clicked() {
+                ui.menu_button(menu_atoms(Icon::Forward, "Share"), |ui| {
+                    if menu_action(ui, Icon::Link, "Copy link", menu_key(Key::C), true).clicked() {
                         ui.ctx().copy_text(link.clone());
                         self.notify("Link copied to clipboard");
                         ui.close();
                     }
                     if let Some(embed) = card_embed(c) {
-                        if ui.button("Copy embed code").clicked() {
+                        if menu_action(ui, Icon::Code, "Copy embed code", None, true).clicked() {
                             ui.ctx().copy_text(embed.clone());
                             self.notify("Embed code copied");
                             ui.close();
@@ -2989,7 +2998,7 @@ impl TonApp {
             }
             ui.separator();
             let locally_pinned = self.sidebar_pinned(c);
-            if ui.add_enabled(!self.mixes.account.is_empty(),egui::Button::new(if locally_pinned {"Unpin"}else{"Pin"})).clicked() {
+            if menu_action(ui, if locally_pinned {Icon::Unpin} else {Icon::Pin}, if locally_pinned {"Unpin"} else {"Pin"}, menu_key(Key::P), !self.mixes.account.is_empty()).clicked() {
                 if self.toggle_sidebar_pin(c){self.save_settings();}
                 ui.close();
             }
@@ -2999,30 +3008,30 @@ impl TonApp {
                 // playlist out of the library. Other items can leave the library safely.
                 if !(c.kind == "playlist" && c.own) {
                     let label = if c.kind == "artist" { "Unfollow" } else { "Remove from Your Library" };
-                    if ui.button(label).clicked() {
+                    if menu_action(ui, Icon::Minus, label, None, true).clicked() {
                         self.toggle_library_saved(&c.uri, false, Some(c.clone()));
                         ui.close();
                     }
                 }
             } else if matches!(c.kind.as_str(), "playlist" | "album" | "artist" | "show" | "audiobook") {
                 let label = if c.kind == "artist" { "Follow" } else { "Save to Your Library" };
-                if ui.button(label).clicked() {
+                if menu_action(ui, Icon::Plus, label, None, true).clicked() {
                     self.toggle_library_saved(&c.uri, true, Some(c.clone()));
                     ui.close();
                 }
             }
             if c.kind == "playlist" {
                 ui.separator();
-                if ui.button("Make a duplicate").clicked() {
+                if menu_action(ui, Icon::Duplicate, "Make a duplicate", None, true).clicked() {
                     self.edit("duplicatePlaylist", json!({"uri": c.uri, "name": c.name}), format!("Duplicated {}", c.name), &[]);
                     ui.close();
                 }
                 if c.own {
-                    if ui.button("Rename").clicked() {
+                    if menu_action(ui, Icon::Edit, "Rename", None, true).clicked() {
                         self.rename_playlist = Some((c.uri.clone(), c.name.clone()));
                         ui.close();
                     }
-                    if ui.button("Delete").clicked() {
+                    if menu_action(ui, Icon::Trash, "Delete", None, true).clicked() {
                         self.delete_playlist = Some((c.uri.clone(), c.name.clone()));
                         ui.close();
                     }
@@ -3035,7 +3044,7 @@ impl TonApp {
     /// now-playing bar, so every place offers the same actions. `ctx` is the list or album a
     /// table plays from; an empty `ctx` plays the song on its own.
     fn song_menu(&mut self, ui: &mut Ui, t: &Track, ctx: &str) {
-        if ui.button("Play").clicked() {
+        if menu_action(ui, Icon::Play, "Play", None, true).clicked() {
             if ctx.is_empty() {
                 let one = Track { uid: String::new(), idx: -1, ..t.clone() };
                 self.play("", Some(&one));
@@ -3044,12 +3053,12 @@ impl TonApp {
             }
             ui.close();
         }
-        if ui.button("Play next").clicked() {
+        if menu_action(ui, Icon::Next, "Play next", None, true).clicked() {
             self.control("playNext", json!(t.uri));
             self.notify("Playing next");
             ui.close();
         }
-        if ui.button("Add to queue").clicked() {
+        if menu_action(ui, Icon::Queue, "Add to queue", None, true).clicked() {
             self.control("queue", json!(t.uri));
             self.notify("Added to queue");
             ui.close();
@@ -3059,35 +3068,35 @@ impl TonApp {
         self.liked_menu_item(ui, &t.uri);
         if !ctx.is_empty() && !t.uid.is_empty() {
             if let Some(pl) = self.library.iter().find(|c| c.uri == ctx && c.edit).cloned() {
-                if ui.button("Remove from this playlist").clicked() {
+                if menu_action(ui, Icon::Minus, "Remove from this playlist", None, true).clicked() {
                     self.edit("removeFrom", json!({"playlist": pl.uri, "uri": t.uri, "uid": t.uid}), format!("Removed from {}", pl.name), &[&pl.uri]);
                     ui.close();
                 }
             }
         }
         ui.separator();
-        if !t.album.uri.is_empty() && ui.button("Go to album").clicked() {
+        if !t.album.uri.is_empty() && menu_action(ui, Icon::Album, "Go to album", None, true).clicked() {
             self.go(Route::Open(t.album.uri.clone()));
             ui.close();
         }
         if let Some(a) = t.artists.iter().find(|a| !a.uri.is_empty()) {
-            if ui.button("Go to artist").clicked() {
+            if menu_action(ui, Icon::Artist, "Go to artist", None, true).clicked() {
                 self.go(Route::Open(a.uri.clone()));
                 ui.close();
             }
         }
-        if ui.button("Copy song link").clicked() {
+        if menu_action(ui, Icon::Link, "Copy song link", menu_key(Key::C), true).clicked() {
             ui.ctx().copy_text(bridge::song_link(&t.uri));
             ui.close();
         }
-        ui.menu_button("Share", |ui| {
-            if ui.button("Copy song link").clicked() {
+        ui.menu_button(menu_atoms(Icon::Forward, "Share"), |ui| {
+            if menu_action(ui, Icon::Link, "Copy song link", menu_key(Key::C), true).clicked() {
                 ui.ctx().copy_text(bridge::song_link(&t.uri));
                 self.notify("Link copied to clipboard");
                 ui.close();
             }
             if let Some(embed) = song_embed(&t.uri) {
-                if ui.button("Copy embed code").clicked() {
+                if menu_action(ui, Icon::Code, "Copy embed code", None, true).clicked() {
                     ui.ctx().copy_text(embed.clone());
                     self.notify("Embed code copied");
                     ui.close();

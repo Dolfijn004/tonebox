@@ -82,65 +82,83 @@ impl TonApp {
         p.rect_filled(r,5.,base);
         icons::paint(p,Rect::from_center_size(r.center(),Vec2::splat(r.width()*0.49)),if uri==made_for_you::DISCOVER{Icon::Library}else{Icon::Forward},self.c("text"));
     }
-    pub(super) fn sidebar_context_menu(&mut self,ui:&mut Ui,c:&Card) {
-        let guarded=self.can_open_without_playlist_action(&c.uri);
-                let uri = c.uri.clone();
-                let locally_pinned = c.pinned;
-                let local_only=!self.provider_library_contains(&uri) && c.kind=="playlist";
-                let external=made_for_you::official_shortcut(&uri);
+    pub(super) fn sidebar_context_menu(&mut self, ui: &mut Ui, c: &Card) {
+        let uri = &c.uri;
+        let guarded = self.can_open_without_playlist_action(uri);
+        let external = made_for_you::official_shortcut(uri);
+        let open_external = external.is_some() && uri != made_for_you::DISCOVER;
+        if !guarded && menu_action(ui, Icon::Play, "Play", None, true).clicked() {
+            self.play(uri, None);
+            ui.close();
+        }
+        let (icon, label, key) = if open_external {
+            (Icon::ExternalLink, "Open on Spotify", menu_key(Key::O))
+        } else {
+            (Icon::Forward, "Open", None)
+        };
+        if menu_action(ui, icon, label, key, true).clicked() {
+            self.open_sidebar_card(ui.ctx(), uri);
+            ui.close();
+        }
+        if uri == made_for_you::DISCOVER && menu_action(ui, Icon::Sliders, "Manage weekly source", None, true).clicked() {
+            self.mixes.weekly_setup = true;
+            self.go(Route::Weekly);
+            ui.close();
+        }
+        if c.kind == "collection" { return; }
 
-                    if !guarded && ui.button("Play").clicked() {
-                        self.play(&uri, None);
-                        ui.close();
-                    }
-                    if ui.button(if external.is_some() && uri != made_for_you::DISCOVER {"Open on Spotify"}else{"Open"}).clicked() {
-                        self.open_sidebar_card(ui.ctx(),&uri);
-                        ui.close();
-                    }
-                    if uri == made_for_you::DISCOVER && ui.button("Manage weekly source").clicked(){
-                        self.mixes.weekly_setup=true;
-                        self.go(Route::Weekly);
-                        ui.close();
-                    }
-                    if c.kind != "collection" {
-                        if ui.add_enabled(!self.mixes.account.is_empty(),egui::Button::new(if locally_pinned{"Unpin"}else{"Pin"})).clicked() {
-                            if self.toggle_sidebar_pin(c){self.save_settings();}
-                            ui.close();
-                        }
-                        ui.separator();
-                        let kind = match c.kind.as_str() { "album" => "album", "artist" => "artist", "show" => "show", _ => "playlist" };
-                        let link = external.map(str::to_string).unwrap_or_else(||format!("https://open.spotify.com/{kind}/{}",uri.rsplit(':').next().unwrap_or("")));
-                        if guarded && external.is_none() && made_for_you::playlist_uri(&uri).is_some(){
-                            if ui.button("Open on Spotify").clicked(){ui.ctx().open_url(egui::OpenUrl::new_tab(link.clone()));ui.close();}
-                        }
-                        if ui.button("Copy link").clicked() {
-                            ui.ctx().copy_text(link);
-                            ui.close();
-                        }
-                        // Your own playlists can be renamed or deleted here, with a confirmation
-                        // before anything leaves the account.
-                        if c.kind == "playlist" && c.own {
-                            ui.separator();
-                            if ui.button("Rename").clicked() {
-                                self.rename_playlist = Some((uri.clone(), c.name.clone()));
-                                ui.close();
-                            }
-                            if ui.button("Delete").clicked() {
-                                self.delete_playlist = Some((uri.clone(), c.name.clone()));
-                                ui.close();
-                            }
-                        }
-                        // Followed ones can be removed like in Spotify.
-                        if local_only {
-                            if ui.button("Remove local link").clicked(){self.remove_sidebar_link(&uri);ui.close();}
-                        } else if !c.own {
-                            let label = if c.kind == "artist" { "Unfollow" } else { "Remove from Your Library" };
-                            if ui.button(label).clicked() {
-                                self.edit("libRemove", json!(uri), format!("Removed {} from Your Library", c.name), &[]);
-                                ui.close();
-                            }
-                        }
-                    }
+        let (icon, label) = if c.pinned { (Icon::Unpin, "Unpin") } else { (Icon::Pin, "Pin") };
+        if menu_action(ui, icon, label, menu_key(Key::P), !self.mixes.account.is_empty())
+            .on_hover_text("Pin or unpin this item in ToneBox on this device.")
+            .clicked()
+        {
+            if self.toggle_sidebar_pin(c) { self.save_settings(); }
+            ui.close();
+        }
+        ui.separator();
+        let playlist = made_for_you::playlist_uri(uri).map(|p| format!("https://open.spotify.com/playlist/{}", &p["spotify:playlist:".len()..]));
+        // The unbound Discover shortcut can still open Spotify's official page; the hub's
+        // main Open action is already external, so never show it twice.
+        let open_url = playlist.as_deref().or_else(|| external.filter(|_| !open_external));
+        if let Some(url) = open_url {
+            if menu_action(ui, Icon::ExternalLink, "Open on Spotify", menu_key(Key::O), true).clicked() {
+                ui.ctx().open_url(egui::OpenUrl::new_tab(url));
+                ui.close();
+            }
+        }
+        let link = external.map(str::to_owned).or(playlist).or_else(|| {
+            (c.kind != "playlist").then(|| card_link(c)).flatten()
+        });
+        if let Some(link) = link {
+            if menu_action(ui, Icon::Link, "Copy link", menu_key(Key::C), true).clicked() {
+                ui.ctx().copy_text(link);
+                ui.close();
+            }
+        }
+        if c.kind == "playlist" && c.own {
+            ui.separator();
+            if menu_action(ui, Icon::Edit, "Rename", None, true).clicked() {
+                self.rename_playlist = Some((uri.clone(), c.name.clone()));
+                ui.close();
+            }
+            if menu_action(ui, Icon::Trash, "Delete", None, true).clicked() {
+                self.delete_playlist = Some((uri.clone(), c.name.clone()));
+                ui.close();
+            }
+        }
+        // Never translate a local removal to a write on the provider.
+        if !self.provider_library_contains(uri) && c.kind == "playlist" {
+            if menu_action(ui, Icon::Minus, "Remove local link", None, true).clicked() {
+                self.remove_sidebar_link(uri);
+                ui.close();
+            }
+        } else if !c.own {
+            let label = if c.kind == "artist" { "Unfollow" } else { "Remove from Your Library" };
+            if menu_action(ui, Icon::Minus, label, None, true).clicked() {
+                self.edit("libRemove", json!(uri), format!("Removed {} from Your Library", c.name), &[]);
+                ui.close();
+            }
+        }
     }
     // ------------------------------------------------------------- library panel
     pub(super) fn library_panel(&mut self, ui: &mut Ui) {

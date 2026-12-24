@@ -158,6 +158,62 @@ fn corner_for(i: usize, r: f32) -> egui::CornerRadius {
     }
 }
 
+/// A painted atom keeps the label and hit area a single native, keyboard-accessible button.
+fn menu_glyph(icon: Icon) -> egui::Atom<'static> {
+    egui::Atom::paint(Vec2::splat(15.0), move |ui, a| {
+        icons::paint(ui.painter(), a.rect, icon, a.fallback_text_color);
+    })
+}
+
+/// No extra image/emoji fonts: icons use the active theme's foreground and disabled opacity.
+pub fn menu_atoms(icon: Icon, label: &str) -> (egui::Atom<'static>, &str) {
+    (menu_glyph(icon), label)
+}
+
+/// Menu-only accelerators. Alt distinguishes these from global selected-song shortcuts.
+pub fn menu_key(key: egui::Key) -> Option<egui::KeyboardShortcut> {
+    Some(egui::KeyboardShortcut::new(egui::Modifiers::ALT, key))
+}
+
+pub struct MenuActivation {
+    response: Response,
+    by_key: bool,
+}
+impl MenuActivation {
+    pub fn clicked(&self) -> bool { self.response.clicked() || self.by_key }
+
+    pub fn on_hover_text(mut self, text: &str) -> Self {
+        self.response = self.response.on_hover_text(text);
+        self
+    }
+}
+
+pub fn menu_action(ui: &mut Ui, icon: Icon, label: &str, shortcut: Option<egui::KeyboardShortcut>, enabled: bool) -> MenuActivation {
+    let width = (ui.ctx().content_rect().width() - 24.0).clamp(72.0, 216.0);
+    let mut button = egui::Button::new(menu_atoms(icon, label)).min_size(vec2(width, 25.0)).gap(7.0).truncate();
+    if let Some(key) = shortcut {
+        button = button.right_text(egui::RichText::new(ui.ctx().format_shortcut(&key)).size(11.5));
+    }
+    let response = ui.add_enabled(enabled, button);
+    // Only the foreground menu under this row can handle its chords. No Ctrl+Alt (AltGr),
+    // held-key repeats, keyboard activation from a measuring pass, or parent-menu spillover.
+    let by_key = shortcut.is_some_and(|key| {
+        if !response.enabled() || !ui.is_visible() || ui.is_sizing_pass()
+            || !ui.stack().iter().any(|s| matches!(s.kind(), Some(egui::UiKind::Menu | egui::UiKind::Popup)))
+            || ui.ctx().layer_id_at(response.rect.center()) != Some(ui.layer_id())
+            || egui::containers::menu::MenuState::from_ui(ui, |s, _| s.open_item.is_some()) {
+            return false;
+        }
+        ui.input_mut(|input| {
+            let at = input.events.iter().position(|event| matches!(event, egui::Event::Key {
+                key: k, modifiers, pressed: true, repeat: false, ..
+            } if *k == key.logical_key && *modifiers == key.modifiers));
+            if let Some(at) = at { input.events.remove(at); true } else { false }
+        })
+    });
+    MenuActivation { response, by_key }
+}
+
 /// A round icon button. `size` is the hit area; the icon is drawn at `icon_frac` of it.
 pub fn icon_button(ui: &mut Ui, icon: Icon, size: f32, icon_frac: f32, color: Color32, hover: Color32, enabled: bool) -> Response {
     let (rect, resp) = ui.allocate_exact_size(Vec2::splat(size), if enabled { Sense::click() } else { Sense::hover() });
