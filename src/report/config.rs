@@ -2,19 +2,13 @@
 
 use std::fs;
 use std::path::PathBuf;
-use std::process::Command;
+pub(super) use crate::background::command as silent_command;
 
 use serde::{Deserialize, Serialize};
 
 use crate::logger;
 
 use super::redact::RedactionOptions;
-
-#[cfg(target_os = "windows")]
-use std::os::windows::process::CommandExt;
-
-#[cfg(target_os = "windows")]
-const CREATE_NO_WINDOW: u32 = 0x0800_0000;
 
 pub const DEFAULT_REPO: &str = "GekkeTovie/tonebox";
 
@@ -199,13 +193,4 @@ pub fn resolve_mode(cfg: &ReporterConfig, auth: &AuthStatus) -> SubmitMode {
         }
         other => other,
     }
-}
-
-pub(super) fn silent_command(program: &str) -> Command {
-    let mut cmd = Command::new(program);
-    #[cfg(target_os = "windows")]
-    {
-        cmd.creation_flags(CREATE_NO_WINDOW);
-    }
-    cmd
 }

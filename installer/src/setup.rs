@@ -17,8 +17,6 @@ pub const VERSION: &str = env!("TONEBOX_VERSION");
 const UNINSTALL_KEY: &str = r"Software\Microsoft\Windows\CurrentVersion\Uninstall\Tonebox";
 pub const EXE_NAME: &str = "Tonebox.exe";
 const UNINSTALLER_NAME: &str = "Uninstall Tonebox.exe";
-/// Windows' flag to start a console program without a window.
-const NO_WINDOW: u32 = 0x0800_0000;
 
 /// Set by an uninstall: the program folder is removed once this program has closed (it runs
 /// from that folder, so it can't remove it while open).
@@ -189,10 +187,7 @@ fn ps_quote(p: &Path) -> String {
 }
 
 fn powershell(script: &str) -> Result<(), String> {
-    use std::os::windows::process::CommandExt;
-    let out = Command::new("powershell.exe")
-        .args(["-NoProfile", "-NonInteractive", "-ExecutionPolicy", "Bypass", "-Command", script])
-        .creation_flags(NO_WINDOW)
+    let out = crate::background::powershell(script)
         .output()
         .map_err(|e| format!("Couldn't run PowerShell: {e}"))?;
     if out.status.success() { Ok(()) } else { Err(String::from_utf8_lossy(&out.stderr).trim().to_string()) }
@@ -362,10 +357,9 @@ pub fn finish() {
     }
     use std::os::windows::process::CommandExt;
     // cmd.exe reads its own quoting, so the command line is passed as written.
-    let _ = Command::new("cmd.exe")
+    let _ = crate::background::command("cmd.exe")
         .raw_arg(format!("/d /c \"ping -n 3 127.0.0.1 >nul & rmdir /s /q \"{}\"\"", install_dir().display()))
         .current_dir(std::env::temp_dir())
-        .creation_flags(NO_WINDOW)
         .spawn();
 }
 

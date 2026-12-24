@@ -19,6 +19,8 @@
 
 #![windows_subsystem = "windows"]
 
+#[path = "../../shared/background.rs"]
+mod background;
 mod gui;
 mod setup;
 

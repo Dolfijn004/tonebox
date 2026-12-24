@@ -269,11 +269,8 @@ fn submit_via_browser(repo: &str, issue: &BuiltIssue) -> SubmitOutcome {
 pub fn open_url(url: &str) -> Result<(), String> {
     #[cfg(target_os = "windows")]
     {
-        silent_command("cmd")
-            .args(["/C", "start", "", url])
-            .spawn()
-            .map_err(|e| e.to_string())?;
-        Ok(())
+        // Same native browser handler used by egui. Never start cmd.exe for a link.
+        webbrowser::open(url).map_err(|e| e.to_string())
     }
     #[cfg(target_os = "macos")]
     {

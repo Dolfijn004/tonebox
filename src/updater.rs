@@ -8,6 +8,7 @@ use std::cmp::Ordering;
 use std::fs::{self, File};
 use std::io::{Read, Write};
 use std::path::{Path, PathBuf};
+#[cfg(not(target_os = "windows"))]
 use std::process::Command;
 use std::sync::{Arc, Mutex};
 use std::time::Duration;
@@ -595,14 +596,7 @@ pub const INSTALLER_ARGS: [&str; 2] = ["--silent", "--launch"];
 /// Launches the downloaded `Tonebox-Setup-<ver>.exe` in the background so the update finishes and
 /// Tonebox reopens by itself, without a window or terminal to click through.
 pub fn launch_installer(installer_path: &Path) -> Result<(), String> {
-    let mut cmd = Command::new(installer_path);
-    cmd.args(INSTALLER_ARGS);
-    #[cfg(target_os = "windows")]
-    {
-        use std::os::windows::process::CommandExt;
-        cmd.creation_flags(0x0800_0000); // CREATE_NO_WINDOW
-    }
-    cmd.spawn()
+    crate::background::command(installer_path).args(INSTALLER_ARGS).spawn()
         .map(|_| ())
         .map_err(|e| format!("Could not start Tonebox Setup: {e}"))
 }
@@ -610,7 +604,7 @@ pub fn launch_installer(installer_path: &Path) -> Result<(), String> {
 pub fn open_url(url: &str) {
     #[cfg(target_os = "windows")]
     {
-        let _ = Command::new("cmd").args(["/C", "start", "", url]).spawn();
+        let _ = crate::report::open_url(url);
     }
     #[cfg(target_os = "linux")]
     {

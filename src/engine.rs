@@ -500,9 +500,7 @@ fn send_once(port: u16, ws: &str, msg: &str) -> bool {
 pub fn stop_unconnected() {
     #[cfg(target_os = "windows")]
     {
-        use std::os::windows::process::CommandExt;
-        const CREATE_NO_WINDOW: u32 = 0x0800_0000;
-        let _ = std::process::Command::new("taskkill").args(["/IM", "Spotify.exe", "/F"]).creation_flags(CREATE_NO_WINDOW).output();
+        let _ = crate::background::command("taskkill").args(["/IM", "Spotify.exe", "/F"]).output();
     }
     #[cfg(not(target_os = "windows"))]
     {

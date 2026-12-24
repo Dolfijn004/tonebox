@@ -20,6 +20,8 @@ ureq = "3.6.0"
 # Windows: the main window handle, for native title-bar dragging and resizing.
 [target.'cfg(target_os = "windows")'.dependencies]
 raw-window-handle = "0.6.2"
+# Already used by egui. Open links via the registered browser, not a flashing console.
+webbrowser = "1"
 
 # Linux: open the window on X11 or Wayland.
 [target.'cfg(target_os = "linux")'.dependencies]

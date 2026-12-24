@@ -3207,6 +3207,7 @@ dependencies = [
  "skrifa",
  "tungstenite",
  "ureq",
+ "webbrowser",
 ]
 
 [[package]]

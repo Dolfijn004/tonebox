@@ -496,14 +496,8 @@ impl TonApp {
             for a in args {
                 // The apply step is the one a person looks for in the log, so name it as it is.
                 let is_apply = a.iter().any(|s| s == "apply");
-                let mut c = std::process::Command::new(&cli);
+                let mut c = crate::background::command(&cli);
                 c.args(extensions::cli_args(&a));
-                // No console window: the person sees the page, not a terminal.
-                #[cfg(windows)]
-                {
-                    use std::os::windows::process::CommandExt;
-                    c.creation_flags(0x0800_0000);
-                }
                 match c.output() {
                     Ok(o) => {
                         if o.status.success() {

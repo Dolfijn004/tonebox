@@ -4,6 +4,8 @@
 
 mod abloop;
 mod app;
+#[path = "../shared/background.rs"]
+mod background;
 mod bridge;
 mod custom;
 mod glyphs;

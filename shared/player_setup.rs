@@ -346,7 +346,7 @@ try {
     .replace("__URL__", SPOTIFY_SETUP_URL)
     .replace("__SETUP__", &ps_path(&setup));
     powershell(&script, "Spotify could not be downloaded. Check your internet connection and try again.")?;
-    let status = std::process::Command::new(&setup).arg("/silent").status().map_err(|e| format!("Spotify's installer couldn't be started: {e}"))?;
+    let status = crate::background::command(&setup).arg("/silent").status().map_err(|e| format!("Spotify's installer couldn't be started: {e}"))?;
     if !status.success() {
         return Err(format!("Spotify's installer stopped ({status})."));
     }
@@ -470,11 +470,7 @@ fn run_spicetify(p: &Player, args: &[&str]) -> Result<(), String> {
 
 #[cfg(windows)]
 fn run_command(exe: &Path, args: &[&str]) -> Result<(), String> {
-    use std::os::windows::process::CommandExt;
-    // Without this flag Windows opens a console window for every spicetify run, and the person
-    // sees a terminal appear and vanish during an update.
-    const NO_WINDOW: u32 = 0x0800_0000;
-    let out = std::process::Command::new(exe).args(args).creation_flags(NO_WINDOW).output().map_err(|e| format!("{e}"))?;
+    let out = crate::background::command(exe).args(args).output().map_err(|e| format!("{e}"))?;
     if out.status.success() {
         return Ok(());
     }
@@ -499,13 +495,7 @@ fn close_spotify() {
 /// output goes to `setup_log_path()` for support, and the caller gets one readable line.
 #[cfg(windows)]
 fn powershell(script: &str, failure: &str) -> Result<String, String> {
-    use std::os::windows::process::CommandExt;
-    /// Windows' flag to start a console program without a window.
-    const NO_WINDOW: u32 = 0x0800_0000;
-    let out = match std::process::Command::new("powershell.exe")
-        .args(["-NoProfile", "-NonInteractive", "-ExecutionPolicy", "Bypass", "-Command", script])
-        .creation_flags(NO_WINDOW)
-        .output()
+    let out = match crate::background::powershell(script).output()
     {
         Ok(out) => out,
         Err(e) => {
