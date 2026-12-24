@@ -33,6 +33,117 @@ pub fn js_path() -> PathBuf {
     dir().join("custom.js")
 }
 
+/// Saved stylesheets live next to custom.css, one `.css` file per snippet, so they work in any
+/// editor too and a single bad file can never take the whole list down.
+pub fn snippets_dir() -> PathBuf {
+    dir().join("snippets")
+}
+
+pub fn snippets_stamp() -> Option<std::time::SystemTime> {
+    std::fs::metadata(snippets_dir()).and_then(|m| m.modified()).ok()
+}
+
+/// A snippet name as a safe file name. Spaces and emoji are fine; path separators, Windows' own
+/// forbidden characters, control characters and reserved device names are not.
+pub fn validate_snippet_name(raw: &str) -> Result<String, String> {
+    let name = raw.trim();
+    if name.is_empty() {
+        return Err("Give the snippet a name.".into());
+    }
+    if name.chars().count() > 80 {
+        return Err("Use a shorter name (80 characters or less).".into());
+    }
+    if name.chars().any(|c| c.is_control() || matches!(c, '<' | '>' | ':' | '"' | '/' | '\\' | '|' | '?' | '*')) {
+        return Err("A name can't contain < > : \" / \\ | ? * or control characters.".into());
+    }
+    if name.ends_with('.') {
+        return Err("A name can't end with a dot.".into());
+    }
+    let base = name.split('.').next().unwrap_or("").trim().to_uppercase();
+    let numbered = matches!(base.strip_prefix("COM").or_else(|| base.strip_prefix("LPT")), Some(d) if d.len() == 1 && (b'1'..=b'9').contains(&d.as_bytes()[0]));
+    if matches!(base.as_str(), "CON" | "PRN" | "AUX" | "NUL") || numbered {
+        return Err("That name is reserved by Windows.".into());
+    }
+    Ok(name.to_string())
+}
+
+fn snippet_path_in(dir: &std::path::Path, name: &str) -> PathBuf {
+    dir.join(format!("{name}.css"))
+}
+
+pub fn find_snippet_in(dir: &std::path::Path, name: &str) -> Option<String> {
+    let want = name.to_lowercase();
+    list_snippets_in(dir).into_iter().find(|n| n.to_lowercase() == want)
+}
+
+/// Saved snippet names in a folder, sorted. A missing folder is an empty list; files that aren't
+/// readable UTF-8 names or don't pass the name rules are skipped, never an error.
+pub fn list_snippets_in(dir: &std::path::Path) -> Vec<String> {
+    let Ok(entries) = std::fs::read_dir(dir) else { return Vec::new() };
+    let mut names = Vec::new();
+    for entry in entries.flatten() {
+        let path = entry.path();
+        if !path.is_file() {
+            continue;
+        }
+        let Some(file) = path.file_name().and_then(|s| s.to_str()) else { continue };
+        let Some(stem) = file.strip_suffix(".css") else { continue };
+        if validate_snippet_name(stem).is_ok() {
+            names.push(stem.to_string());
+        }
+    }
+    names.sort_by(|a, b| a.to_lowercase().cmp(&b.to_lowercase()).then_with(|| a.cmp(b)));
+    names
+}
+
+pub fn read_snippet_in(dir: &std::path::Path, name: &str) -> Result<String, String> {
+    let name = validate_snippet_name(name)?;
+    let Some(actual) = find_snippet_in(dir, &name) else {
+        return Err(format!("Snippet \"{name}\" no longer exists."));
+    };
+    std::fs::read_to_string(snippet_path_in(dir, &actual)).map_err(|e| format!("Couldn't read snippet \"{actual}\": {e}"))
+}
+
+/// Writes a snippet and returns the stored name. The caller asks before overwriting; this always
+/// replaces an existing file with the same name (ignoring case).
+pub fn write_snippet_in(dir: &std::path::Path, name: &str, css: &str) -> Result<String, String> {
+    let name = validate_snippet_name(name)?;
+    std::fs::create_dir_all(dir).map_err(|e| format!("Couldn't open the snippets folder: {e}"))?;
+    let old = find_snippet_in(dir, &name);
+    // Remove a same-name file with different casing first: on Windows both paths are one file.
+    if let Some(old) = old {
+        if old != name {
+            let _ = std::fs::remove_file(snippet_path_in(dir, &old));
+        }
+    }
+    std::fs::write(snippet_path_in(dir, &name), css).map_err(|e| format!("Couldn't save snippet \"{name}\": {e}"))?;
+    Ok(name)
+}
+
+pub fn delete_snippet_in(dir: &std::path::Path, name: &str) -> Result<(), String> {
+    let name = validate_snippet_name(name)?;
+    let Some(actual) = find_snippet_in(dir, &name) else {
+        return Err(format!("Snippet \"{name}\" no longer exists."));
+    };
+    std::fs::remove_file(snippet_path_in(dir, &actual)).map_err(|e| format!("Couldn't delete snippet \"{actual}\": {e}"))
+}
+
+pub fn list_snippets() -> Vec<String> {
+    list_snippets_in(&snippets_dir())
+}
+
+pub fn read_snippet(name: &str) -> Result<String, String> {
+    read_snippet_in(&snippets_dir(), name)
+}
+
+pub fn write_snippet(name: &str, css: &str) -> Result<String, String> {
+    write_snippet_in(&snippets_dir(), name, css)
+}
+
+pub fn delete_snippet(name: &str) -> Result<(), String> {
+    delete_snippet_in(&snippets_dir(), name)
+}
+
 /// The guide for AI agents (AGENTS.md), copied next to custom.css and custom.js so an agent
 /// pointed at that folder finds it.
 pub const AGENTS_MD: &str = include_str!("../AGENTS.md");
@@ -366,6 +477,60 @@ mod tests {
         assert_eq!(c.zoom, Some(1.2));
         assert_eq!(c.unsupported.len(), 2, "{:?}", c.unsupported);
         assert!(c.unsupported[0].starts_with("line 4"));
+    }
+
+    fn snippet_test_dir(tag: &str) -> PathBuf {
+        let dir = std::env::temp_dir().join(format!("tonebox-snippets-{}-{tag}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&dir);
+        dir
+    }
+
+    #[test]
+    fn snippet_names_allow_spaces_and_emoji_but_not_file_characters() {
+        assert_eq!(validate_snippet_name("  Midnight Rose 🌙  ").unwrap(), "Midnight Rose 🌙");
+        assert_eq!(validate_snippet_name("zomer hits").unwrap(), "zomer hits");
+        for bad in ["", "   ", "a/b", "a\\b", "a:b", "a*b", "a?b", "a\"b", "a<b", "a>b", "a|b", "name.", "CON", "nul", "COM1", "lpt9"] {
+            assert!(validate_snippet_name(bad).is_err(), "{bad:?} should be rejected");
+        }
+        assert!(validate_snippet_name(&"x".repeat(81)).is_err());
+        assert!(validate_snippet_name(&"x".repeat(80)).is_ok());
+    }
+
+    #[test]
+    fn snippets_save_list_load_overwrite_and_delete() {
+        let dir = snippet_test_dir("roundtrip");
+        assert!(list_snippets_in(&dir).is_empty(), "missing folder is an empty list");
+        assert!(read_snippet_in(&dir, "missing").is_err(), "missing snippet is an error, not a panic");
+
+        assert_eq!(write_snippet_in(&dir, "Midnight Rose 🌙", "body{color:red}").unwrap(), "Midnight Rose 🌙");
+        assert_eq!(write_snippet_in(&dir, "Ocean 2", "body{color:blue}").unwrap(), "Ocean 2");
+        assert_eq!(list_snippets_in(&dir), vec!["Midnight Rose 🌙".to_string(), "Ocean 2".to_string()]);
+        assert_eq!(read_snippet_in(&dir, "midnight rose 🌙").unwrap(), "body{color:red}");
+
+        // Saving the same name again replaces that one file, also when the case changed.
+        assert_eq!(write_snippet_in(&dir, "ocean 2", "body{color:green}").unwrap(), "ocean 2");
+        assert_eq!(list_snippets_in(&dir), vec!["Midnight Rose 🌙".to_string(), "ocean 2".to_string()]);
+        assert_eq!(read_snippet_in(&dir, "Ocean 2").unwrap(), "body{color:green}");
+
+        delete_snippet_in(&dir, "OCEAN 2").unwrap();
+        assert_eq!(list_snippets_in(&dir), vec!["Midnight Rose 🌙".to_string()]);
+        assert!(delete_snippet_in(&dir, "ocean 2").is_err(), "deleting twice fails cleanly");
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn a_corrupt_snippet_file_is_skipped_or_reported_without_a_panic() {
+        let dir = snippet_test_dir("corrupt");
+        std::fs::create_dir_all(&dir).unwrap();
+        // Not UTF-8: listed by file name, but loading it returns a clean error and keeps the app up.
+        std::fs::write(dir.join("broken.css"), [0xff, 0xfe, 0x00]).unwrap();
+        // A stray temp file or wrong extension is ignored.
+        std::fs::write(dir.join("note.txt"), "x").unwrap();
+        std::fs::write(dir.join(".temp.tmp"), "x").unwrap();
+        assert_eq!(list_snippets_in(&dir), vec!["broken".to_string()]);
+        let err = read_snippet_in(&dir, "broken").unwrap_err();
+        assert!(err.contains("Couldn't read snippet"), "{err}");
+        let _ = std::fs::remove_dir_all(&dir);
     }
 
     /// A script's buttons are there while it runs, and gone the moment it is switched off.
