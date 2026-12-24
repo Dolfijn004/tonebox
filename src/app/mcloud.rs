@@ -118,10 +118,8 @@ impl TonApp {
             }
         });
         let mut picks: Vec<(String, String)> = vec![];
-        for c in self
-            .library
-            .iter()
-            .filter(|c| c.pinned || self.settings.lib_pinned.contains(&c.uri))
+        let visible=self.library_with_links();
+        for c in visible.iter().filter(|c| c.pinned)
             .take(3)
         {
             picks.push((c.name.clone(), c.uri.clone()));
@@ -130,7 +128,7 @@ impl TonApp {
         for route in self.back.iter().rev() {
             if let Route::Open(uri) = route
                 && !history.iter().any(|(_, u)| u == uri)
-                && let Some(c) = self.library.iter().find(|c| &c.uri == uri)
+                && let Some(c) = visible.iter().find(|c| &c.uri == uri)
             {
                 history.push((c.name.clone(), uri.clone()));
                 if history.len() == 3 {
@@ -173,7 +171,7 @@ impl TonApp {
                     r.width() - 60.,
                 );
                 if b.on_hover_text(&name).clicked() {
-                    self.go(Route::Open(uri));
+                    self.open_sidebar_card(ui.ctx(),&uri);
                 }
             }
         }

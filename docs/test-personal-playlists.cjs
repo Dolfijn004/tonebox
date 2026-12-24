@@ -34,7 +34,7 @@ test('no account and account change while library is in flight give no personal 
 test('429 obeys Retry-After, no retries or API fanout; other accounts are independent',async()=>{
   let n=0;const p={username:'a',LibraryAPI:{getContents:async()=>{n++;throw{status:429,headers:{'retry-after':'240'}};}}};
   const api=fixture(p);const r=await api.library();assert.equal(r.status,'limited');assert.equal(r.retry,240);
-  await api.library();assert.equal(n,1);p.username='b';await api.library();assert.equal(n,2);
+  await api.library();assert.equal(n,1);p.username='b';await api.library();assert.equal(n,2);p.username='a';await api.library();assert.equal(n,2);
 });
 for (const status of [403,404,429,503]) test('readable metadata survives track-list '+status+' without retries, suggestions or playback',async()=>{
   const calls=[];const p={username:'test',PlaylistAPI:{getMetadata:async()=>{calls.push('meta');return{name:'Real title',owner:{username:'spotify'}};},

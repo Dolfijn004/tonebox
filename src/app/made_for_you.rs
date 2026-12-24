@@ -50,50 +50,178 @@ pub(super) fn spotify_link(ui: &mut Ui, uri: &str) {
 }
 
 #[derive(Clone, Debug, Default, Serialize, Deserialize)]
+#[serde(default)]
+struct AccountLibrary {
+    links: Vec<(String, String)>,
+    pinned: Vec<String>,
+    unpinned: Vec<String>, // explicit overrides for Spotify's existing pin marks
+    hidden_shortcuts: Vec<String>,
+}
+
+#[derive(Clone, Debug, Default, Serialize, Deserialize)]
 #[serde(transparent)]
-pub(super) struct Pins(BTreeMap<String, Vec<(String, String)>>);
+pub(super) struct Pins(BTreeMap<String, AccountLibrary>);
+
+const SHORTCUTS: [(&str, &str); 2] = [(DISCOVER, "Discover Weekly"), (HUB, "Made For You mixes")];
+pub(super) fn official_shortcut(uri: &str) -> Option<&'static str> {
+    SHORTCUTS.iter().find(|(u, _)| *u == uri).map(|(u, _)| *u)
+}
 impl Pins {
-    fn list(&self, account: &str) -> &[(String, String)] {
+    fn account(&self, account: &str) -> Option<&AccountLibrary> {
         if account.is_empty() {
-            return &[];
+            None
+        } else {
+            self.0.get(account)
         }
-        self.0.get(account).map(Vec::as_slice).unwrap_or_default()
     }
-    fn toggle(&mut self, account: &str, uri: &str, title: &str) -> bool {
+    fn add(&mut self, account: &str, uri: &str, title: &str) -> bool {
         if account.is_empty() || playlist_uri(uri).as_deref() != Some(uri) {
             return false;
         }
-        let pins = self.0.entry(account.to_string()).or_default();
-        if let Some(i) = pins.iter().position(|(id, _)| id == uri) {
-            pins.remove(i);
-            return true;
-        }
-        if pins.len() >= 24 {
-            return false;
-        }
+        let a = self.0.entry(account.into()).or_default();
         let label: String = title
             .chars()
             .filter(|c| !c.is_control())
             .take(160)
             .collect();
-        let label = if label.trim().is_empty() {
-            format!("Linked Spotify playlist (…{})", &uri[uri.len() - 6..])
+        if let Some((_, name)) = a.links.iter_mut().find(|(u, _)| u == uri) {
+            if !label.trim().is_empty() {
+                *name = label;
+            }
+            return true;
+        }
+        if a.links.len() >= 100 {
+            return false;
+        }
+        let name = if label.trim().is_empty() {
+            format!("Spotify playlist (…{})", &uri[uri.len() - 6..])
         } else {
             label
         };
-        pins.push((uri.to_string(), label));
+        a.links.push((uri.into(), name));
         true
     }
+    pub(super) fn migrate(&mut self, account: &str, legacy: &mut Vec<String>) -> bool {
+        if account.is_empty() || legacy.is_empty() {
+            return false;
+        }
+        let pinned = &mut self.0.entry(account.into()).or_default().pinned;
+        for uri in std::mem::take(legacy) {
+            if !pinned.contains(&uri) {
+                pinned.push(uri);
+            }
+        }
+        true
+    }
+    fn pinned(&self, account: &str, card: &Card) -> bool {
+        self.account(account).map_or(card.pinned, |a| {
+            (card.pinned || a.pinned.contains(&card.uri)) && !a.unpinned.contains(&card.uri)
+        })
+    }
+    fn toggle(&mut self, account: &str, card: &Card, local_only: bool) -> bool {
+        if account.is_empty() {
+            return false;
+        }
+        let pinned = self.pinned(account, card);
+        if !pinned
+            && local_only
+            && official_shortcut(&card.uri).is_none()
+            && card.kind == "playlist"
+            && !self.add(account, &card.uri, &card.name)
+        {
+            return false;
+        }
+        let a = self.0.entry(account.into()).or_default();
+        if pinned {
+            a.pinned.retain(|u| u != &card.uri);
+            if card.pinned && !a.unpinned.contains(&card.uri) {
+                a.unpinned.push(card.uri.clone());
+            }
+        } else {
+            a.unpinned.retain(|u| u != &card.uri);
+            if !card.pinned && !a.pinned.contains(&card.uri) {
+                a.pinned.push(card.uri.clone());
+            }
+        }
+        true
+    }
+    fn remove_local(&mut self, account: &str, uri: &str) {
+        if account.is_empty() {
+            return;
+        }
+        let a = self.0.entry(account.into()).or_default();
+        a.links.retain(|(u, _)| u != uri);
+        a.pinned.retain(|u| u != uri);
+        a.unpinned.retain(|u| u != uri);
+        if official_shortcut(uri).is_some() && !a.hidden_shortcuts.iter().any(|u| u == uri) {
+            a.hidden_shortcuts.push(uri.into());
+        }
+    }
+    fn cards(&self, account: &str) -> Vec<Card> {
+        if account.is_empty() {
+            return vec![];
+        }
+        let a = self.account(account);
+        SHORTCUTS
+            .iter()
+            .filter(|(u, _)| !a.is_some_and(|a| a.hidden_shortcuts.iter().any(|v| v == u)))
+            .map(|(uri, name)| Card {
+                kind: "playlist".into(),
+                uri: (*uri).into(),
+                name: (*name).into(),
+                sub: "Spotify shortcut · Opens in Spotify".into(),
+                pinned: *uri == DISCOVER,
+                ..Default::default()
+            })
+            .chain(
+                a.into_iter()
+                    .flat_map(|a| &a.links)
+                    .filter(|(u, _)| playlist_uri(u).as_deref() == Some(u))
+                    .map(|(uri, name)| Card {
+                        kind: "playlist".into(),
+                        uri: uri.clone(),
+                        name: name.clone(),
+                        sub: "Spotify link · On this device".into(),
+                        ..Default::default()
+                    }),
+            )
+            .collect()
+    }
+    fn update_title(&mut self, account: &str, uri: &str, title: &str) -> bool {
+        if account.is_empty() || title.trim().is_empty() {
+            return false;
+        }
+        let Some(a) = self.0.get_mut(account) else {
+            return false;
+        };
+        let Some((_, name)) = a.links.iter_mut().find(|(u, _)| u == uri) else {
+            return false;
+        };
+        let next: String = title
+            .chars()
+            .filter(|c| !c.is_control())
+            .take(160)
+            .collect();
+        if *name == next || next.trim().is_empty() {
+            false
+        } else {
+            *name = next;
+            true
+        }
+    }
 }
+
 #[derive(Default)]
 pub(super) struct Mixes {
     pub(super) account: String,
     status: String,
     next: Option<usize>,
     pending: bool,
-    rows: Vec<(bool, Card)>, // true only when the provider itself marks the entry personalized.
+    extra: Vec<Card>,
+    protected: std::collections::HashSet<String>,
     retry: Option<Instant>,
     input: String,
+    title: String,
     expanded: bool,
     views: HashMap<String, (Instant, u32)>,
 }
@@ -119,32 +247,34 @@ impl Mixes {
         self.status = page.status;
         self.retry =
             (page.retry != 0).then(|| Instant::now() + Duration::from_secs(u64::from(page.retry)));
-        if self.status == "changed" {
-            self.rows.clear();
-            self.next = None;
-        }
         if self.status != "ok" {
+            if self.status == "changed" {
+                self.extra.clear();
+                self.protected.clear();
+                self.next = None;
+            }
             return;
         }
         if offset == 0 {
-            self.rows.clear();
+            self.extra.clear();
+            self.protected.clear();
         }
-        for c in page.cards {
-            if playlist_uri(&c.uri).is_none() || c.kind != "playlist" {
-                continue;
-            }
-            let targeted = page.personalized.contains(&c.uri);
-            if let Some((old, _)) = self.rows.iter_mut().find(|(_, r)| r.uri == c.uri) {
-                *old |= targeted;
-            } else {
-                self.rows.push((targeted, c));
+        self.protected.extend(page.personalized);
+        self.protected.extend(page.spotify);
+        if offset != 0 {
+            for card in page.cards {
+                if !self.extra.iter().any(|c| c.uri == card.uri) {
+                    self.extra.push(card);
+                }
             }
         }
-        self.rows.sort_by_key(|(personal, _)| !personal);
         self.next = page.next.filter(|n| *n > offset);
     }
     pub(super) fn page_read(&mut self, uri: &str, retry: u32) {
         self.views.insert(uri.into(), (Instant::now(), retry));
+    }
+    pub(super) fn reading(&self) -> bool {
+        self.pending || self.status.is_empty()
     }
     pub(super) fn can_retry_page(&self, uri: &str) -> bool {
         self.views
@@ -159,111 +289,221 @@ impl Mixes {
 }
 
 impl TonApp {
+    pub(super) fn provider_library_contains(&self, uri: &str) -> bool {
+        self.library
+            .iter()
+            .chain(&self.mixes.extra)
+            .any(|c| c.uri == uri)
+    }
+    pub(super) fn library_with_links(&self) -> Vec<Card> {
+        let mut seen = std::collections::HashSet::new();
+        let mut rows: Vec<Card> = self
+            .library
+            .iter()
+            .chain(&self.mixes.extra)
+            .cloned()
+            .chain(self.settings.mix_pins.cards(&self.mixes.account))
+            .filter(|c| seen.insert(c.uri.clone()))
+            .collect();
+        let provider: std::collections::HashSet<&str> = self
+            .library
+            .iter()
+            .chain(&self.mixes.extra)
+            .map(|c| c.uri.as_str())
+            .collect();
+        for c in &mut rows {
+            if !provider.contains(c.uri.as_str())
+                && let Some(PageData::Ready(p)) = self.pages.get(&c.uri)
+                && !self.mixes.account.is_empty()
+                && p.source_account == self.mixes.account
+            {
+                if !p.img.is_empty() {
+                    c.img = p.img.clone();
+                }
+                if !p.name.is_empty() {
+                    c.name = p.name.clone();
+                }
+            }
+            if !self.mixes.account.is_empty() {
+                c.pinned = self.settings.mix_pins.pinned(&self.mixes.account, c);
+            } else if self.settings.lib_pinned.contains(&c.uri) {
+                c.pinned = true;
+            }
+        }
+        rows
+    }
+    pub(super) fn toggle_sidebar_pin(&mut self, card: &Card) -> bool {
+        let local = !self.provider_library_contains(&card.uri);
+        // Use the authoritative provider pin state, not the display clone's overridden bit.
+        let mut c = card.clone();
+        c.pinned = self
+            .library
+            .iter()
+            .chain(&self.mixes.extra)
+            .find(|p| p.uri == c.uri)
+            .is_some_and(|p| p.pinned)
+            || card.uri == DISCOVER;
+        self.settings
+            .mix_pins
+            .toggle(&self.mixes.account, &c, local)
+    }
+    pub(super) fn sidebar_pinned(&self, card: &Card) -> bool {
+        self.library_with_links()
+            .iter()
+            .find(|c| c.uri == card.uri)
+            .is_some_and(|c| c.pinned)
+    }
+    pub(super) fn can_open_without_playlist_action(&self, uri: &str) -> bool {
+        official_shortcut(uri).is_some()
+            || self.mixes.protected.contains(uri)
+            || (playlist_uri(uri).is_some() && !self.provider_library_contains(uri))
+            || self
+                .pages
+                .get(uri)
+                .is_some_and(|p| matches!(p,PageData::Ready(c) if !c.items_status.is_empty()))
+    }
+    pub(super) fn open_sidebar_card(&mut self, ctx: &egui::Context, uri: &str) {
+        if let Some(url) = official_shortcut(uri) {
+            ctx.open_url(egui::OpenUrl::new_tab(url));
+        } else {
+            self.go(Route::Open(uri.into()));
+        }
+    }
+    pub(super) fn remove_sidebar_link(&mut self, uri: &str) {
+        self.settings
+            .mix_pins
+            .remove_local(&self.mixes.account, uri);
+        self.save_settings();
+    }
     pub(super) fn mix_pin(&mut self, ui: &mut Ui, uri: &str, name: &str) {
-        let who = &self.mixes.account;
         if self.conn != Conn::Connected
-            || who.is_empty()
-            || playlist_uri(uri).as_deref() != Some(uri)
+            || self.mixes.account.is_empty()
+            || playlist_uri(uri).is_none()
         {
             return;
         }
-        let list = self.settings.mix_pins.list(who);
-        let pinned = list.iter().any(|(id, _)| id == uri);
-        let label = if pinned {
-            "Remove ToneBox pin"
-        } else {
-            "Pin to ToneBox Home"
+        let c = Card {
+            uri: uri.into(),
+            kind: "playlist".into(),
+            name: name.into(),
+            ..Default::default()
         };
-        if ui.add_enabled(pinned || list.len()<24,egui::Button::new(label)).on_hover_text("On this device and Spotify account only. Does not change your Spotify library. Up to 24 links.").clicked()
-            && self.settings.mix_pins.toggle(who,uri,name) {self.save_settings();}
+        let pinned = self.sidebar_pinned(&c);
+        if ui
+            .button(if pinned {
+                "Unpin from Your Library"
+            } else {
+                "Pin in Your Library"
+            })
+            .on_hover_text("Local pin for this account; no Spotify write.")
+            .clicked()
+            && self.toggle_sidebar_pin(&c)
+        {
+            self.save_settings();
+        }
     }
-    pub(super) fn made_for_you(&mut self, ui: &mut Ui, pad: f32) {
-        ui.horizontal(|ui| {
-            ui.add_space(pad);
-            ui.vertical(|ui| {
-                ui.label(egui::RichText::new("Made For You").font(bold(22.0)).color(self.c("text")));
-                ui.label("Your Discover Weekly, Release Radar and Daily Mixes are chosen by Spotify.");
-                ui.horizontal_wrapped(|ui| {
-                    ui.hyperlink_to("Discover Weekly on Spotify", DISCOVER);
-                    ui.label("·");
-                    ui.hyperlink_to("All mixes on Spotify", HUB).on_hover_text("Opens Made For You for the account signed in to Spotify.");
-                });
-                let pins = self.settings.mix_pins.list(&self.mixes.account).to_vec();
-                let mut open_pin=None;
-                if !pins.is_empty() {
-                    ui.horizontal_wrapped(|ui| {
-                        ui.strong("Pinned in ToneBox:");
-                        for (uri,name) in &pins {
-                            if ui.link(name).clicked() {open_pin=Some(uri.clone());}
-                        }
-                    });
-                }
-                if let Some(uri)=open_pin { self.go(Route::Open(uri)); }
-                let n = self.mixes.rows.len();
-                if !self.mixes.expanded && n > 0 {
-                    let mut selected = None;
-                    let cards: Vec<_> = self.mixes.rows.iter().filter(|(_,c)| !pins.iter().any(|(id,_)|id==&c.uri)).take(3).cloned().collect();
-                    let width = (ui.available_width()-16.).clamp(120.,212.);
-                    ui.horizontal_wrapped(|ui| {
-                        for (personal,card) in &cards {
-                            let (r,response)=ui.allocate_exact_size(vec2(width,54.),Sense::click());
-                            let p=ui.painter().clone();
-                            p.rect_filled(r,6.,self.c(if response.hovered(){"highlight-elevated"}else{"main-elevated"}));
-                            let cover=Rect::from_min_size(r.min+vec2(4.,4.),Vec2::splat(46.));
-                            self.cov(&p,cover,&card.img,4.,false);
-                            let x=r.left()+58.; let w=r.width()-63.;
-                            text_clip(&p,pos2(x,r.top()+10.),Align2::LEFT_TOP,&card.name,bold(14.),self.c("text"),w);
-                            text_clip(&p,pos2(x,r.top()+30.),Align2::LEFT_TOP,if *personal{"Personalized playlist"}else{"Saved · Spotify"},regular(12.),self.c("subtext"),w);
-                            response.widget_info(||egui::WidgetInfo::labeled(egui::Role::Button,true,&card.name));
-                            if response.on_hover_text(&card.name).clicked(){selected=Some(card.uri.clone());}
-                        }
-                    });
-                    if let Some(uri)=selected {self.go(Route::Open(uri));}
-                }
-                let label = if self.mixes.expanded { format!("Hide saved lists ({n})") } else { format!("Browse saved lists ({n}) or paste a playlist link") };
-                if ui.button(label).clicked() { self.mixes.expanded = !self.mixes.expanded; }
-                if !self.mixes.expanded {return;}
-                ui.add_space(6.);
-                let disconnected = self.conn != Conn::Connected || self.mixes.account.is_empty();
-                if disconnected {ui.label("Connect your Spotify app to see its saved playlists here.");}
-                else if self.mixes.pending || self.mixes.status.is_empty() {ui.label("Reading your Spotify library…");}
-                else if self.mixes.status != "ok" {
-                    ui.label(if self.mixes.status=="limited" {"Spotify asked ToneBox to wait before refreshing."} else {"Couldn't read your saved playlists."});
-                } else if n == 0 {
-                    ui.label(if self.mixes.next.is_some() {"No Spotify mixes or Spotify-created playlists on this page of your library."} else {"No Spotify mixes or Spotify-created playlists found in your library."});
-                }
-                let mut selected = None;
-                for targeted in [true,false] {
-                    let mut group = self.mixes.rows.iter().filter(|(p,_)| *p==targeted).peekable();
-                    if group.peek().is_none() {continue;}
-                    ui.strong(if targeted {"Saved personalized playlists"} else {"Saved playlists by Spotify"});
-                    for (_,c) in group {
-                        if ui.link(&c.name).clicked() {selected=Some(c.uri.clone());}
-                    }
-                }
-                if let Some(uri) = selected {self.go(Route::Open(uri));}
-                if !disconnected && !self.mixes.pending
-                    && self.mixes.retry.is_none_or(|t|Instant::now() >= t)
-                    && (self.mixes.next.is_some() || (!self.mixes.status.is_empty() && self.mixes.status != "ok")) {
-                    let offset=self.mixes.next.unwrap_or(0);
-                    if ui.button(if self.mixes.status=="ok" { "Check next library page" } else {"Retry library page"}).clicked(){
-                        self.mixes.pending=true;
-                        self.bridge.send(Cmd::MixPage(offset, self.mixes.account.clone()));
-                    }
-                }
-                ui.label("Missing a mix? Find it on Spotify, then paste its playlist link here.");
-                ui.horizontal_wrapped(|ui| {
-                    ui.add(egui::TextEdit::singleline(&mut self.mixes.input).char_limit(2048).desired_width(235.).hint_text("Spotify playlist link or URI"));
-                    let uri = playlist_uri(&self.mixes.input);
-                    if ui.add_enabled(!disconnected && uri.is_some(), egui::Button::new("Open in ToneBox")).clicked() {
-                        self.go(Route::Open(uri.clone().unwrap()));
-                    }
-                    if let Some(uri)=uri { spotify_link(ui,&uri); }
-                    else if !self.mixes.input.trim().is_empty() {ui.label("Use a full open.spotify.com playlist link or spotify:playlist: URI.");}
-                });
-            });
+    pub(super) fn playlist_metadata_update(&mut self, uri: &str, title: &str) {
+        if self
+            .settings
+            .mix_pins
+            .update_title(&self.mixes.account, uri, title)
+        {
+            self.save_settings();
+        }
+    }
+    pub(super) fn sidebar_link_controls(&mut self, ui: &mut Ui) {
+        if self.conn != Conn::Connected || self.mixes.account.is_empty() {
+            return;
+        }
+        ui.horizontal_wrapped(|ui| {
+            if ui
+                .link(if self.mixes.expanded {
+                    "Close Spotify links"
+                } else {
+                    "Add Spotify link"
+                })
+                .clicked()
+            {
+                self.mixes.expanded = !self.mixes.expanded;
+            }
+            if !self.mixes.pending
+                && self.mixes.retry.is_none_or(|t| Instant::now() >= t)
+                && ui.link("Refresh library").clicked()
+            {
+                self.mixes.pending = true;
+                self.bridge
+                    .send(Cmd::MixPage(0, self.mixes.account.clone()));
+            }
         });
-        ui.add_space(16.);
+        if self.mixes.expanded {
+            ui.label("Paste a playlist link shared by Spotify.");
+            ui.add(
+                egui::TextEdit::singleline(&mut self.mixes.input)
+                    .char_limit(2048)
+                    .desired_width((ui.available_width() - 12.).max(60.))
+                    .hint_text("Spotify playlist URL / URI"),
+            );
+            ui.add(
+                egui::TextEdit::singleline(&mut self.mixes.title)
+                    .char_limit(160)
+                    .desired_width((ui.available_width() - 12.).max(60.))
+                    .hint_text("Label (optional)"),
+            );
+            let uri = playlist_uri(&self.mixes.input);
+            if ui
+                .add_enabled(uri.is_some(), egui::Button::new("Add to Your Library"))
+                .clicked()
+            {
+                if let Some(uri) = uri {
+                    if self
+                        .settings
+                        .mix_pins
+                        .add(&self.mixes.account, &uri, &self.mixes.title)
+                    {
+                        self.save_settings();
+                        self.mixes.input.clear();
+                        self.mixes.title.clear();
+                        self.mixes.expanded = false;
+                        self.go(Route::Open(uri));
+                    } else {
+                        self.notice = Some((
+                            "Local playlist link limit reached (100)".into(),
+                            Instant::now(),
+                        ));
+                    }
+                }
+            }
+            ui.hyperlink_to("Find more mixes on Spotify", HUB);
+            if ui.link("Restore Spotify shortcuts").clicked() {
+                if let Some(a) = self.settings.mix_pins.0.get_mut(&self.mixes.account) {
+                    a.hidden_shortcuts.clear();
+                    self.save_settings();
+                }
+            }
+        }
+        if self.mixes.pending {
+            ui.spinner();
+        } else if matches!(
+            self.mixes.status.as_str(),
+            "failed" | "unavailable" | "changed"
+        ) {
+            ui.label("Couldn't refresh Spotify's library. Try Refresh library.");
+        } else if self.mixes.status == "limited"
+            && self.mixes.retry.is_some_and(|t| Instant::now() < t)
+        {
+            ui.label("Spotify asked us to wait before refreshing.");
+        } else if self.mixes.retry.is_none_or(|t| Instant::now() >= t) {
+            let next = self.mixes.next;
+            ui.horizontal_wrapped(|ui| {
+                if let Some(offset) = next {
+                    if ui.link("Load more library items").clicked() {
+                        self.mixes.pending = true;
+                        self.bridge
+                            .send(Cmd::MixPage(offset, self.mixes.account.clone()));
+                    }
+                }
+            });
+        }
     }
 }
 
@@ -280,6 +520,7 @@ mod tests {
                 uri: URI.into(),
                 kind: "playlist".into(),
                 name: "Fixture mix".into(),
+                sub: "Playlist · Spotify fixture".into(),
                 ..Default::default()
             }],
             personalized: if personal { vec![URI.into()] } else { vec![] },
@@ -313,60 +554,71 @@ mod tests {
     #[test]
     fn local_pins_survive_restart_with_account_isolation_and_no_spotify_write() {
         let mut settings = Settings::default();
-        assert!(!settings.mix_pins.toggle("", URI, "wrong account"));
-        assert!(!settings.mix_pins.toggle("A", "https://bad/", "bad URI"));
-        assert!(settings.mix_pins.toggle("A", URI, "Écoutes du lundi"));
+        let card = Card {
+            kind: "playlist".into(),
+            uri: URI.into(),
+            name: "Écoutes du lundi".into(),
+            ..Default::default()
+        };
+        assert!(!settings.mix_pins.toggle("", &card, true));
+        assert!(!settings.mix_pins.add("A", "https://bad/", "bad URI"));
+        assert!(settings.mix_pins.toggle("A", &card, true));
         let saved = serde_json::to_string(&settings).unwrap();
         let mut restored: Settings = serde_json::from_str(&saved).unwrap();
-        assert_eq!(
-            restored.mix_pins.list("A"),
-            [(URI.into(), "Écoutes du lundi".into())]
-        );
-        assert!(restored.mix_pins.list("B").is_empty() && restored.mix_pins.list("").is_empty());
-        for i in 1..24 {
-            assert!(
-                restored
-                    .mix_pins
-                    .toggle("A", &format!("spotify:playlist:{i:022}"), "test")
-            );
-        }
-        assert!(
-            !restored
-                .mix_pins
-                .toggle("A", "spotify:playlist:aaaaaaaaaaaaaaaaaaaaab", "25th")
-        );
-        assert!(restored.mix_pins.toggle("A", URI, "remove"));
-        assert!(restored.mix_pins.list("A").iter().all(|(id, _)| id != URI));
+        assert!(restored.mix_pins.pinned("A", &card));
+        assert!(!restored.mix_pins.pinned("B", &card));
+        assert!(!restored.mix_pins.cards("B").iter().any(|c| c.uri == URI));
+        assert!(restored.mix_pins.cards("").is_empty());
+        assert!(restored.mix_pins.toggle("A", &card, true));
+        assert!(!restored.mix_pins.pinned("A", &card));
+        // Unpin keeps the ordinary library row. Remove is a separate local action.
+        assert!(restored.mix_pins.cards("A").iter().any(|c| c.uri == URI));
+        restored.mix_pins.remove_local("A", URI);
+        assert!(restored.mix_pins.cards("A").iter().all(|c| c.uri != URI));
+        let mut legacy = vec!["spotify:playlist:aaaaaaaaaaaaaaaaaaaaab".into()];
+        assert!(restored.mix_pins.migrate("A", &mut legacy));
+        assert!(legacy.is_empty());
+        let provider = Card {
+            pinned: true,
+            ..card.clone()
+        };
+        assert!(restored.mix_pins.pinned("A", &provider));
+        restored.mix_pins.toggle("A", &provider, false);
+        assert!(!restored.mix_pins.pinned("A", &provider));
+        assert!(restored.mix_pins.pinned("B", &provider));
         assert!(
             serde_json::from_str::<Settings>("{}")
                 .unwrap()
                 .mix_pins
-                .list("A")
-                .is_empty()
+                .cards("A")
+                .len()
+                == 2
         );
     }
     #[test]
     fn dedupe_refresh_paging_stale_accounts_guest_and_rate_limit() {
         let mut m = Mixes::default();
         m.accept(0, page("", true, None));
-        assert!(m.rows.is_empty());
+        assert!(m.extra.is_empty());
         assert!(m.identify("A"));
         m.accept(0, page("A", true, Some(300)));
-        m.accept(300, page("A", false, None));
-        assert_eq!(m.rows.len(), 1);
-        assert!(m.rows[0].0);
+        assert!(m.protected.contains(URI));
+        m.accept(300, page("A", false, Some(600)));
+        m.accept(600, page("A", false, None));
+        assert_eq!(m.extra.len(), 1);
         m.page_read(URI, 120);
         assert!(!m.can_retry_page(URI));
         assert!(!m.revisit_due(URI));
         m.input = URI.into();
         m.identify("B");
-        assert!(m.rows.is_empty() && m.input.is_empty() && m.views.is_empty());
+        assert!(m.extra.is_empty() && m.input.is_empty() && m.views.is_empty());
         m.accept(0, page("A", true, None));
-        assert!(m.rows.is_empty());
+        assert!(m.extra.is_empty());
         m.accept(600, page("B", true, None));
-        assert!(m.rows.is_empty());
-        m.accept(0, page("B", false, None));
-        assert!(!m.rows[0].0);
+        assert!(m.extra.is_empty());
+        m.accept(0, page("B", false, Some(300)));
+        m.accept(300, page("B", false, None));
+        assert_eq!(m.extra.len(), 1);
         m.views
             .insert(URI.into(), (Instant::now() - Duration::from_secs(901), 0));
         assert!(m.revisit_due(URI));
@@ -380,9 +632,58 @@ mod tests {
             },
         );
         assert!(m.retry.unwrap() > Instant::now());
-        assert_eq!(m.rows.len(), 1);
+        assert_eq!(m.extra.len(), 1);
+        m.accept(0, page("B", false, None));
+        assert!(m.extra.is_empty());
         m.identify("");
-        assert!(m.rows.is_empty());
+        assert!(m.extra.is_empty());
+    }
+    #[test]
+    fn ordinary_sidebar_order_and_real_identity_with_zero_one_and_many_local_links() {
+        let ctx = egui::Context::default();
+        let mut app = TonApp::test_app(&ctx);
+        app.mixes.identify("A");
+        let p = page("A", true, None);
+        let real = p.cards[0].clone();
+        assert_eq!(app.sidebar_rows().len(), 3); // Liked Songs + two clearly labelled shortcuts.
+        app.settings.mix_pins.add("A", URI, "A pasted mix");
+        assert_eq!(app.sidebar_rows().len(), 4);
+        app.library.push(real.clone());
+        assert_eq!(
+            app.sidebar_rows().iter().filter(|c| c.uri == URI).count(),
+            1
+        );
+        assert!(app.sidebar_rows().iter().any(|c| c.name == "Fixture mix"));
+        let shortcut = Card {
+            uri: DISCOVER.into(),
+            name: "Discover Weekly".into(),
+            kind: "playlist".into(),
+            ..Default::default()
+        };
+        assert!(app.sidebar_pinned(&shortcut));
+        app.toggle_sidebar_pin(&shortcut);
+        assert!(!app.sidebar_pinned(&shortcut));
+        app.toggle_sidebar_pin(&shortcut);
+        for i in 1..13 {
+            let uri = format!("spotify:playlist:{i:022}");
+            app.settings.mix_pins.add("A", &uri, &format!("Z{i:02}"));
+        }
+        for sort in ["", "name", "creator", "added"] {
+            app.settings.lib_sort = sort.into();
+            let rows = app.sidebar_rows();
+            assert_eq!(rows[1].uri, DISCOVER);
+            assert_eq!(rows.iter().filter(|c| c.uri == URI).count(), 1);
+        }
+        app.toggle_sidebar_pin(&shortcut);
+        assert!(!app.sidebar_pinned(&shortcut));
+        app.lib_filter = Some("album");
+        assert!(app.sidebar_rows().is_empty());
+        app.lib_filter = Some("playlist");
+        app.lib_query = "Z03".into();
+        assert_eq!(app.sidebar_rows().len(), 1);
+        app.mixes.identify("B");
+        app.lib_query.clear();
+        assert!(!app.sidebar_rows().iter().any(|c| c.name == "Z03"));
     }
     fn text_boxes(shapes: &[egui::epaint::ClippedShape]) -> Vec<(String, Rect)> {
         fn visit(s: &egui::Shape, boxes: &mut Vec<(String, Rect)>) {
@@ -405,12 +706,97 @@ mod tests {
         boxes
     }
     #[test]
-    fn real_home_to_saved_mix_to_restricted_page_without_an_account_or_playback() {
+    fn native_discover_shortcut_opens_exact_url_in_both_sidebar_modes() {
+        for width in [800., 1280., 1920.] {
+            for expanded in [false, true] {
+                let ctx = egui::Context::default();
+                let mut app = TonApp::test_app(&ctx);
+                app.install_style(&ctx, crate::spicetify::Theme::default());
+                app.settings.show_left = expanded;
+                app.settings.show_npv = false;
+                app.library_loaded = true;
+                app.mixes.identify("fixture");
+                app.route = Route::Home;
+                let screen = Rect::from_min_size(egui::Pos2::ZERO, vec2(width, 760.));
+                let base = mix(app.c("card"), app.c("accent"), 0.28);
+                fn cover_center(shape: &egui::Shape, base: Color32) -> Option<egui::Pos2> {
+                    match shape {
+                        egui::Shape::Rect(r)
+                            if r.fill == base && (r.rect.width() - 48.).abs() < 1. =>
+                        {
+                            Some(r.rect.center())
+                        }
+                        egui::Shape::Vec(s) => s.iter().find_map(|s| cover_center(s, base)),
+                        _ => None,
+                    }
+                }
+                let frame = |app: &mut TonApp, time: f64, events: Vec<egui::Event>| {
+                    ctx.run_ui(
+                        egui::RawInput {
+                            screen_rect: Some(screen),
+                            time: Some(time),
+                            events,
+                            ..Default::default()
+                        },
+                        |ui| {
+                            app.workspace_panels(ui);
+                        },
+                    )
+                };
+                frame(&mut app, 1., vec![]);
+                let show = frame(&mut app, 2., vec![]);
+                let pos = show
+                    .shapes
+                    .iter()
+                    .find_map(|s| cover_center(&s.shape, base))
+                    .expect("shortcut cover rendered in actual sidebar");
+                let click = |down| egui::Event::PointerButton {
+                    pos,
+                    button: egui::PointerButton::Primary,
+                    pressed: down,
+                    modifiers: Default::default(),
+                };
+                frame(
+                    &mut app,
+                    3.,
+                    vec![egui::Event::PointerMoved(pos), click(true)],
+                );
+                let out = frame(&mut app, 3.1, vec![click(false)]);
+                assert!(
+                    out.platform_output
+                        .commands
+                        .iter()
+                        .any(|c| matches!(c,egui::OutputCommand::OpenUrl(u) if u.url==DISCOVER)),
+                    "{width}, expanded={expanded}"
+                );
+                assert!(matches!(app.route, Route::Home));
+                assert!(app.pages.is_empty());
+            }
+        }
+    }
+    #[test]
+    fn real_sidebar_to_saved_mix_to_restricted_page_without_an_account_or_playback() {
         let ctx = egui::Context::default();
         let mut app = TonApp::test_app(&ctx);
         app.install_style(&ctx, crate::spicetify::Theme::default());
         app.mixes.identify("fixture");
-        app.mixes.accept(0, page("fixture", true, None));
+        let p = page("fixture", true, None);
+        app.library = p.cards.clone();
+        app.mixes.accept(0, p);
+        let shortcut = Card {
+            uri: DISCOVER.into(),
+            name: "Discover Weekly".into(),
+            kind: "playlist".into(),
+            ..Default::default()
+        };
+        assert!(app.sidebar_pinned(&shortcut));
+        app.library.push(Card {
+            kind: "playlist".into(),
+            uri: "spotify:playlist:aaaaaaaaaaaaaaaaaaaaab".into(),
+            name: "After Hours".into(),
+            sub: "Playlist".into(),
+            ..Default::default()
+        });
         app.library_loaded = true;
         app.route = Route::Home;
         let size = vec2(1280., 760.);
@@ -459,11 +845,11 @@ mod tests {
         };
         frame(&mut app, 1., vec![], false);
         let b = frame(&mut app, 2., vec![], true);
-        assert!(b.iter().any(|(s, _)| s == "Discover Weekly on Spotify"));
+        assert!(b.iter().any(|(s, _)| s == "Discover Weekly"));
         let p = b
             .iter()
-            .find(|(s, _)| s == "Fixture mix")
-            .expect("visible on real Home even when collapsed")
+            .find(|(s, r)| s == "Fixture mix" && r.center().x < 390.)
+            .expect("visible in the real library")
             .1
             .center();
         let btn = |on| egui::Event::PointerButton {
@@ -499,11 +885,17 @@ mod tests {
                 || s == "Save")
         );
         app.route = Route::Home;
-        app.home_chip = 2;
+        let b = frame(&mut app, 5., vec![], false);
+        assert!(!b.iter().any(|(s, _)| s == "Made For You"));
+        app.lib_filter = Some("album");
         assert!(
-            !frame(&mut app, 5., vec![], false)
+            !frame(&mut app, 6., vec![], false)
                 .iter()
-                .any(|(s, _)| s == "Made For You")
+                .any(|(s, _)| s == "Discover Weekly")
         );
+        app.lib_filter = None;
+        app.settings.show_left = false;
+        frame(&mut app, 7., vec![], false);
+        assert_eq!(app.sidebar_rows()[1].uri, DISCOVER);
     }
 }

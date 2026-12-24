@@ -26,6 +26,7 @@ fn is_pinned(c: &Card, local_pinned: &[String]) -> bool {
 }
 
 /// Toggle a local pin and return whether it is pinned now.
+#[cfg(test)]
 fn toggle_pin(local_pinned: &mut Vec<String>, uri: &str) -> bool {
     if let Some(i) = local_pinned.iter().position(|u| u == uri) {
         local_pinned.remove(i);
@@ -72,6 +73,70 @@ fn library_rows(library: &[Card], filter: Option<&str>, query: &str, sort: &str,
 }
 
 impl TonApp {
+    pub(super) fn sidebar_rows(&self)->Vec<Card> {
+        library_rows(&self.library_with_links(),self.lib_filter,&self.lib_query,&self.settings.lib_sort,&[])
+    }
+    pub(super) fn shortcut_cover(&self,p:&egui::Painter,r:Rect,uri:&str){
+        let accent=self.c("accent");
+        let base=if uri.ends_with("discover-weekly"){mix(self.c("card"),accent,0.28)}else{self.c("card")};
+        p.rect_filled(r,5.,base);
+        icons::paint(p,Rect::from_center_size(r.center(),Vec2::splat(r.width()*0.49)),Icon::Forward,self.c("text"));
+    }
+    pub(super) fn sidebar_context_menu(&mut self,ui:&mut Ui,c:&Card) {
+        let guarded=self.can_open_without_playlist_action(&c.uri);
+                let uri = c.uri.clone();
+                let locally_pinned = c.pinned;
+                let local_only=!self.provider_library_contains(&uri) && c.kind=="playlist";
+                let external=made_for_you::official_shortcut(&uri);
+
+                    if !guarded && ui.button("Play").clicked() {
+                        self.play(&uri, None);
+                        ui.close();
+                    }
+                    if ui.button(if external.is_some(){"Open on Spotify"}else{"Open"}).clicked() {
+                        self.open_sidebar_card(ui.ctx(),&uri);
+                        ui.close();
+                    }
+                    if c.kind != "collection" {
+                        if ui.add_enabled(!self.mixes.account.is_empty(),egui::Button::new(if locally_pinned{"Unpin"}else{"Pin"})).clicked() {
+                            if self.toggle_sidebar_pin(c){self.save_settings();}
+                            ui.close();
+                        }
+                        ui.separator();
+                        let kind = match c.kind.as_str() { "album" => "album", "artist" => "artist", "show" => "show", _ => "playlist" };
+                        let link = external.map(str::to_string).unwrap_or_else(||format!("https://open.spotify.com/{kind}/{}",uri.rsplit(':').next().unwrap_or("")));
+                        if guarded && external.is_none() && made_for_you::playlist_uri(&uri).is_some(){
+                            if ui.button("Open on Spotify").clicked(){ui.ctx().open_url(egui::OpenUrl::new_tab(link.clone()));ui.close();}
+                        }
+                        if ui.button("Copy link").clicked() {
+                            ui.ctx().copy_text(link);
+                            ui.close();
+                        }
+                        // Your own playlists can be renamed or deleted here, with a confirmation
+                        // before anything leaves the account.
+                        if c.kind == "playlist" && c.own {
+                            ui.separator();
+                            if ui.button("Rename").clicked() {
+                                self.rename_playlist = Some((uri.clone(), c.name.clone()));
+                                ui.close();
+                            }
+                            if ui.button("Delete").clicked() {
+                                self.delete_playlist = Some((uri.clone(), c.name.clone()));
+                                ui.close();
+                            }
+                        }
+                        // Followed ones can be removed like in Spotify.
+                        if local_only {
+                            if ui.button("Remove local link").clicked(){self.remove_sidebar_link(&uri);ui.close();}
+                        } else if !c.own {
+                            let label = if c.kind == "artist" { "Unfollow" } else { "Remove from Your Library" };
+                            if ui.button(label).clicked() {
+                                self.edit("libRemove", json!(uri), format!("Removed {} from Your Library", c.name), &[]);
+                                ui.close();
+                            }
+                        }
+                    }
+    }
     // ------------------------------------------------------------- library panel
     pub(super) fn library_panel(&mut self, ui: &mut Ui) {
         self.flow_side_gradient(ui);
@@ -143,10 +208,14 @@ impl TonApp {
         });
         ui.add_space(4.0);
 
-        let rows = library_rows(&self.library, self.lib_filter, &self.lib_query, &self.settings.lib_sort, &self.settings.lib_pinned);
+        if self.lib_filter.is_none()||self.lib_filter==Some("playlist"){
+            ui.horizontal(|ui|{ui.add_space(12.);ui.vertical(|ui|self.sidebar_link_controls(ui));});
+            ui.add_space(4.);
+        }
+        let rows = self.sidebar_rows();
 
         egui::ScrollArea::vertical().id_salt("library").auto_shrink([false, false]).show(ui, |ui| {
-            if !self.library_loaded && self.conn == Conn::Connected {
+            if !self.library_loaded && self.conn == Conn::Connected && self.mixes.reading() {
                 ui.add_space(20.0);
                 ui.horizontal(|ui| {
                     ui.add_space(16.0);
@@ -187,6 +256,8 @@ impl TonApp {
                 let img = Rect::from_min_size(row.min + vec2(8.0, 8.0), Vec2::splat(48.0));
                 if c.kind == "collection" {
                     liked_cover(&p, img, self.c("accent"), self.c("button-active"));
+                } else if made_for_you::official_shortcut(&c.uri).is_some(){
+                    self.shortcut_cover(&p,img,&c.uri);
                 } else if near.intersects(rect) {
                     self.cov(&p, img, &c.img, 4.0, c.kind == "artist");
                 }
@@ -195,7 +266,7 @@ impl TonApp {
                 let maxw = row.right() - tx - 30.0;
                 text_clip(&p, pos2(tx, img.top() + 3.0), Align2::LEFT_TOP, &c.name, regular(16.0), if playing_here { self.c("accent") } else { text }, maxw);
                 let mut sx = tx;
-                if is_pinned(&c, &self.settings.lib_pinned) {
+                if c.pinned {
                     icons::paint(&p, Rect::from_min_size(pos2(sx, img.top() + 29.0), Vec2::splat(13.0)), Icon::Pin, self.c("accent"));
                     sx += 17.0;
                 }
@@ -203,58 +274,16 @@ impl TonApp {
                 if playing_here && self.state.playing {
                     icons::paint(&p, Rect::from_center_size(pos2(row.right() - 18.0, row.center().y), Vec2::splat(14.0)), Icon::Bars, self.c("accent"));
                 }
-                if resp.double_clicked() {
-                    self.play(&c.uri, None);
+                let guarded=self.can_open_without_playlist_action(&c.uri);
+                if resp.double_clicked() && !guarded {
+                    self.play(&c.uri,None);
                 } else if resp.clicked() {
-                    self.go(Route::Open(c.uri.clone()));
+                    self.open_sidebar_card(ui.ctx(),&c.uri);
                 }
-                let uri = c.uri.clone();
-                let locally_pinned = self.settings.lib_pinned.iter().any(|u| u == &uri);
-                resp.context_menu(|ui| {
-                    if ui.button("Play").clicked() {
-                        self.play(&uri, None);
-                        ui.close();
-                    }
-                    if ui.button("Open").clicked() {
-                        self.go(Route::Open(uri.clone()));
-                        ui.close();
-                    }
-                    if c.kind != "collection" {
-                        if ui.button(if locally_pinned { "Unpin" } else { "Pin" }).clicked() {
-                            toggle_pin(&mut self.settings.lib_pinned, &uri);
-                            self.save_settings();
-                            ui.close();
-                        }
-                        ui.separator();
-                        let kind = match c.kind.as_str() { "album" => "album", "artist" => "artist", "show" => "show", _ => "playlist" };
-                        let link = format!("https://open.spotify.com/{kind}/{}", uri.rsplit(':').next().unwrap_or(""));
-                        if ui.button("Copy link").clicked() {
-                            ui.ctx().copy_text(link);
-                            ui.close();
-                        }
-                        // Your own playlists can be renamed or deleted here, with a confirmation
-                        // before anything leaves the account.
-                        if c.kind == "playlist" && c.own {
-                            ui.separator();
-                            if ui.button("Rename").clicked() {
-                                self.rename_playlist = Some((uri.clone(), c.name.clone()));
-                                ui.close();
-                            }
-                            if ui.button("Delete").clicked() {
-                                self.delete_playlist = Some((uri.clone(), c.name.clone()));
-                                ui.close();
-                            }
-                        }
-                        // Followed ones can be removed like in Spotify.
-                        if !c.own {
-                            let label = if c.kind == "artist" { "Unfollow" } else { "Remove from Your Library" };
-                            if ui.button(label).clicked() {
-                                self.edit("libRemove", json!(uri), format!("Removed {} from Your Library", c.name), &[]);
-                                ui.close();
-                            }
-                        }
-                    }
-                });
+                resp.widget_info(||egui::WidgetInfo::labeled(egui::Role::Button,true,&c.name));
+                let resp=resp.on_hover_text(format!("{} — {}",c.name,c.sub));
+                resp.context_menu(|ui|self.sidebar_context_menu(ui,&c));
+
             }
             ui.add_space(12.0);
         });

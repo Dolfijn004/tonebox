@@ -313,7 +313,7 @@ pub enum Evt {
     Conn(Conn),
     Info(Info),
     State(PlayerState),
-    Library(Vec<Card>),
+    Library(Vec<Card>, String),
     MixPage(usize, LibraryPage),
     /// Spotify refused a library save (true) or remove for this URI; the window rolls back.
     LibraryEditFailed(bool, String),
@@ -568,9 +568,9 @@ impl Worker {
                     Err(_) => LibraryPage {account:expected.into(),status:"failed".into(),..Default::default()},
                 };
                 if offset == 0 && page.status == "ok" {
-                    self.emit(Evt::Library(page.cards.clone()));
+                    self.emit(Evt::Library(page.cards.clone(), page.account.clone()));
                 }
-                page.cards.retain(|c| page.spotify.contains(&c.uri) || page.personalized.contains(&c.uri));
+                if offset == 0 {page.cards.clear();}
                 self.emit(Evt::MixPage(offset, page));
             }
             Cmd::Open(uri) => {

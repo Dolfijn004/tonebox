@@ -1474,7 +1474,7 @@ impl TonApp {
     /// Ask the engine for suggested songs when this playlist's track list changed since the last
     /// request. The rest of the suggestions stay cached until the fingerprint changes.
     fn request_recommendations(&mut self, uri: &str) {
-        if !uri.starts_with("spotify:playlist:") {
+        if !uri.starts_with("spotify:playlist:") || self.can_open_without_playlist_action(uri) {
             return;
         }
         let tracks = self.seed_tracks(uri);
@@ -1788,7 +1788,7 @@ impl TonApp {
                     g.see(&a.name);
                 }
             }
-            Evt::Library(l) => {
+            Evt::Library(l, _) => {
                 for c in l {
                     g.see(&c.name);
                     g.see(&c.sub);
@@ -1861,6 +1861,10 @@ impl TonApp {
                         }
                     }
                     if c != Conn::Connected {
+                        if !self.mixes.account.is_empty(){
+                            self.library.clear();
+                            self.library_loaded=false;
+                        }
                         self.mixes = Default::default();
                         self.engine_ready = false;
                     }
@@ -1868,26 +1872,24 @@ impl TonApp {
                     self.set_presence_options();
                 }
                 Evt::Info(i) => {
-                    let had_identity = self.info.as_ref().is_some_and(|p| !p.account.is_empty());
-                    if self.mixes.identify(&i.account) {
+                    let previous=self.info.as_ref().map(|p|p.account.as_str()).unwrap_or("");
+                    let changed=previous!=i.account;
+                    let known=!previous.is_empty();
+                    self.mixes.identify(&i.account);
+                    if changed {
                         // Never carry links, old track results or previous-account pages across logins.
-                        if had_identity {
-                            self.pages.clear();
-                        } else {
-                            self.pages.retain(|_, p| matches!(p, PageData::Loading));
-                        }
+                        if known {self.pages.clear();} else {self.pages.retain(|_,p|matches!(p,PageData::Loading));}
                         self.recs.clear();
                         self.library.clear();
-                        self.library_loaded = false;
-                        self.search_res = None;
-                        self.library_toggle = None;
+                        self.library_loaded=false;
+                        self.search_res=None;
+                        self.library_toggle=None;
                         self.back.clear();
                         self.fwd.clear();
-                        if had_identity && matches!(self.route, Route::Open(_)) { self.route = Route::Home; }
-                        if had_identity && i.account != self.info.as_ref().unwrap().account {
-                            self.bridge.send(Cmd::Library);
-                        }
+                        if known && matches!(self.route,Route::Open(_)){self.route=Route::Home;}
+                        if known {self.bridge.send(Cmd::Library);}
                     }
+                    if self.settings.mix_pins.migrate(&i.account,&mut self.settings.lib_pinned){self.save_settings();}
                     self.info = Some(i);
                     self.cache_dirty = true;
                 }
@@ -1918,7 +1920,8 @@ impl TonApp {
                         crate::logger::info("engine: answering again");
                     }
                 }
-                Evt::Library(l) => {
+                Evt::Library(l, account) => {
+                    if account != self.mixes.account {continue;}
                     trace("live library");
                     if let Some(t) = self.library_toggle.take() {
                         let has = l.iter().any(|c| c.uri == t.uri);
@@ -1959,6 +1962,7 @@ impl TonApp {
                             if uri.starts_with("spotify:playlist:") && c.name.is_empty() {
                                 c.name = self.library.iter().find(|x| x.uri == uri).map(|x|x.name.clone()).unwrap_or_default();
                             }
+                            if uri.starts_with("spotify:playlist:") {self.playlist_metadata_update(&uri,&c.name);}
                             let items_readable = c.items_status.is_empty();
                             if uri.starts_with("spotify:playlist:") {
                                 self.mixes.page_read(&uri, c.retry_seconds);
@@ -2963,14 +2967,9 @@ impl TonApp {
                 });
             }
             ui.separator();
-            let locally_pinned = self.settings.lib_pinned.iter().any(|u| u == &c.uri);
-            if ui.button(if locally_pinned { "Unpin" } else { "Pin" }).clicked() {
-                if locally_pinned {
-                    self.settings.lib_pinned.retain(|u| u != &c.uri);
-                } else {
-                    self.settings.lib_pinned.push(c.uri.clone());
-                }
-                self.save_settings();
+            let locally_pinned = self.sidebar_pinned(c);
+            if ui.add_enabled(!self.mixes.account.is_empty(),egui::Button::new(if locally_pinned {"Unpin"}else{"Pin"})).clicked() {
+                if self.toggle_sidebar_pin(c){self.save_settings();}
                 ui.close();
             }
             let in_library = self.library.iter().any(|x| x.uri == c.uri);
@@ -3471,14 +3470,21 @@ impl TonApp {
                         if flow_compact { self.settings.show_npv=false; }
                         self.save_settings();
                     }
-                    let items: Vec<Card> = self.library.iter().take(12).cloned().collect();
-                    for c in items {
-                        let (r, resp) = ui.allocate_exact_size(Vec2::splat(56.0), Sense::click());
-                        self.cov(&ui.painter().clone(), r.shrink(4.0), &c.img, 4.0, c.kind == "artist");
-                        if resp.on_hover_text(&c.name).clicked() {
-                            self.go(Route::Open(c.uri.clone()));
+                    let items=self.sidebar_rows();
+                    egui::ScrollArea::vertical().id_salt("library-mini-rows").auto_shrink([false,false]).show(ui,|ui|{
+                        for c in items {
+                            let (r, resp)=ui.allocate_exact_size(Vec2::splat(56.),Sense::click());
+                            let p=ui.painter().clone();
+                            if c.kind=="collection"{liked_cover(&p,r.shrink(4.),self.c("accent"),self.c("button-active"));}
+                            else if made_for_you::official_shortcut(&c.uri).is_some(){self.shortcut_cover(&p,r.shrink(4.),&c.uri);}
+                            else if ui.clip_rect().expand(112.).intersects(r){self.cov(&p,r.shrink(4.),&c.img,4.,c.kind=="artist");}
+                            if c.pinned && c.kind!="collection" {icons::paint(&p,Rect::from_center_size(r.right_bottom()-vec2(8.,8.),Vec2::splat(13.)),Icon::Pin,self.c("accent"));}
+                            resp.widget_info(||egui::WidgetInfo::labeled(egui::Role::Button,true,&c.name));
+                            let resp=resp.on_hover_text(&c.name);
+                            if resp.clicked(){self.open_sidebar_card(ui.ctx(),&c.uri);}
+                            resp.context_menu(|ui|self.sidebar_context_menu(ui,&c));
                         }
-                    }
+                    });
                 });
             });
         }

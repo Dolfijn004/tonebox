@@ -37,9 +37,6 @@ impl TonApp {
                 }
             });
             ui.add_space(16.0);
-            if self.home_chip != 2 {
-                self.made_for_you(ui, pad);
-            }
             // Shortcut grid (eight items, like the original's two rows of four).
             let chip = self.home_chip;
             let mut quick: Vec<Card> = Vec::new();

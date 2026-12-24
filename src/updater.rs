@@ -752,6 +752,7 @@ mod tests {
 
     #[test]
     fn semver_ordering_works() {
+        assert_eq!(compare_versions("0.2.0", "0.1.38"), Ordering::Greater);
         assert!(is_newer("0.1.0", "v0.1.1"));
         assert!(is_newer("0.1.1", "0.2.0"));
         assert!(is_newer("0.1.0-beta.1", "0.1.0"));

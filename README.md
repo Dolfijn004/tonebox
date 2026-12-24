@@ -88,7 +88,7 @@ All screenshots come from the release build in an isolated profile, with the eng
 | **Top bar** | One 64 px bar with the scaled Tonebox logo, back/forward, Home, search, connection dot (hover it for RAM use), **Make it yours** sliders, Scripts menu when your `custom.js` adds buttons, reporter bug, `</>` Customize, avatar, update pill and the window controls. |
 | **Library & pages** | Your library on the left; Home, Search, playlists, albums, artists, Liked Songs, queue and track tables in the main view. Right panel shows Now Playing or the queue. |
 | **Queue** | Drag to reorder rows, clear the queue, jump to what is playing and open the song menu. |
-| **[Made For You](docs/personal-playlists.md)** | Find Discover Weekly and Spotify’s mix hub, browse saved Spotify playlists, open a shared playlist link, or pin it locally for this account. When Spotify withholds the tracks, the page keeps the available metadata and links back to Spotify. |
+| **[Made For You in Your Library](docs/personal-playlists.md)** | Discover Weekly, the official Spotify mixes hub and user-linked playlists in the ordinary sidebar. Sort, search, pin or unpin locally by account; if Spotify withholds tracks, open the real playlist on Spotify. |
 | **Playlists & recommendations** | Sort, filter, rename, duplicate and manage playlists. A **Recommended for this playlist** section explains each suggestion and offers **Add to queue** / **Add to playlist**. |
 | **Lyrics** | Reads lyrics from Spotify's own service when a lyrics extension or Premium makes them available; a pop-out lyrics window keeps them on screen. |
 | **Equaliser & Spotify settings** | Six-band equaliser with presets and your own presets, plus stream quality, volume normalisation, crossfade and autoplay. On the free plan Spotify's ads stay untouched — Tonebox never skips, mutes or hides them. |
@@ -163,7 +163,7 @@ Tonebox checks `GekkeTovie/tonebox` Releases on startup (at most every six hours
 3. The setup runs silently with `--silent --launch`, closes the old Tonebox once the new copy is ready and reopens it with your settings, themes and scripts intact.
 4. After an update Tonebox refreshes Spicetify only when its patch is stale or broken; otherwise the player starts straight away.
 
-Release assets are the Windows installer plus its checksum file. Linux builds from the tagged source with `install-linux.sh`. The latest notes are in [v0.1.38](https://github.com/GekkeTovie/tonebox/releases/tag/v0.1.38) and [docs/release-0.1.38.md](docs/release-0.1.38.md). Release notes are in English and detailed enough that the updater itself can show them.
+Release assets are the Windows installer plus its checksum file. Linux builds from the tagged source with `install-linux.sh`. The latest notes are in [v0.2.0](https://github.com/GekkeTovie/tonebox/releases/tag/v0.2.0) and [docs/release-0.2.0.md](docs/release-0.2.0.md). Release notes are in English and detailed enough that the updater itself can show them.
 
 ---
 

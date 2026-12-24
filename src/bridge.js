@@ -148,9 +148,12 @@ window.__tonebox = (() => {
     return Math.max(60, Math.min(2147483647, Math.ceil(Number.isFinite(n) ? n : 60)));
   };
   // An account-wide Retry-After also applies if the person tries a different playlist.
-  let libraryBlockUntil = 0, libraryBlockAccount = "";
-  const remaining = who => who === libraryBlockAccount ? Math.max(0, Math.ceil((libraryBlockUntil-Date.now())/1000)) : 0;
-  const block = (who, seconds) => {libraryBlockAccount=who; libraryBlockUntil=Date.now()+seconds*1000;};
+  const rateLimits = new Map();
+  const remaining = who => Math.max(0, Math.ceil(((rateLimits.get(who)||0)-Date.now())/1000));
+  const block = (who, seconds) => {
+    for (const [id,until] of rateLimits) if (until<=Date.now()) rateLimits.delete(id);
+    rateLimits.set(who,Date.now()+seconds*1000);
+  };
   const api = {
     v: V,
     async info() {
@@ -218,7 +221,7 @@ window.__tonebox = (() => {
       const who = account();
       // One shared first page serves both the sidebar and Home. Further pages are explicit.
       const empty = {account:who, cards:[], spotify:[], personalized:[], next:null, status:"ok", retry:0};
-      if (!Number.isSafeInteger(offset) || offset < 0 || (offset && (!who || who !== expectedAccount))) return {...empty, status:"changed"};
+      if (!Number.isSafeInteger(offset) || offset < 0 || ((offset || expectedAccount) && (!who || who !== expectedAccount))) return {...empty, status:"changed"};
       if (remaining(who)) {
         return {...empty, status:"limited", retry:remaining(who)};
       }
