@@ -100,7 +100,7 @@ impl TonApp {
             self.open_sidebar_card(ui.ctx(), uri);
             ui.close();
         }
-        if uri == made_for_you::DISCOVER && menu_action(ui, Icon::Sliders, "Manage weekly source", None, true).clicked() {
+        if self.is_weekly_sidebar_uri(uri) && menu_action(ui, Icon::Sliders, "Manage weekly source", None, true).clicked() {
             self.mixes.weekly_setup = true;
             self.go(Route::Weekly);
             ui.close();
@@ -253,7 +253,7 @@ impl TonApp {
                 let (rect, resp) = ui.allocate_exact_size(vec2(w, 64.0), Sense::click());
                 let row = rect.shrink2(vec2(8.0, 0.0));
                 let p = ui.painter().clone();
-                let open = self.route == Route::Open(c.uri.clone()) || (c.uri == made_for_you::DISCOVER && self.route == Route::Weekly);
+                let open = self.route == Route::Open(c.uri.clone()) || (self.is_weekly_sidebar_uri(&c.uri) && self.route == Route::Weekly);
                 // A song dragged over a playlist you can add to lights it up; letting go adds it.
                 let drop_target = c.edit && egui::DragAndDrop::has_payload_of_type::<DragSongs>(ui.ctx());
                 let drop_hover = drop_target && resp.dnd_hover_payload::<DragSongs>().is_some();

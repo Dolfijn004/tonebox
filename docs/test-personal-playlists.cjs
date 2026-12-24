@@ -126,3 +126,36 @@ test("weekly projects only bounded display fields, ignoring art, unrelated URI a
  assert.equal(r.partial,true);assert.equal(r.tracks.length,1);assert.equal(r.tracks[0].name.length,512);assert.equal(r.tracks[0].artists.length,32);
  assert.equal(r.tracks[0].artists[0].uri,"");assert.ok(!JSON.stringify(r).includes("bad.invalid"));assert.ok(!JSON.stringify(r).includes("not cached"));
 });
+
+// Same stable real URI across saved/visible history sources; no title guessing, track lookup or play.
+for (const tier of ["free","premium"]) test(tier+": first-launch index uses actual sidebar/history playlist identities",async()=>{
+ let historyReads=0,libraryReads=0;
+ const p={username:"listener",product:tier,LibraryAPI:{getContents:async({offset,limit})=>{libraryReads++;assert.equal(limit,300);assert.equal(offset,0);return {items:[row(1,"Discover Weekly",{owner:{username:"spotify"}}),row(2,"Discover Weekly",{isPersonalized:true}),row(1,"Discover Weekly duplicate")],totalLength:3};}},PlayHistoryAPI:{getContents:async({limit,offset})=>{historyReads++;assert.equal(limit,50);assert.equal(offset,0);return {items:[row(1,"Discover Weekly"),row(3,"History playlist"),row(3,"History duplicate"),{type:"track",uri:"spotify:track:fake",name:"Discover Weekly"},{type:"track",context:{uri:uri(4),name:"Real history context"}},{type:"track",context:{uri:"spotify:album:123"}},{type:"playlist",uri:"https://bad.invalid"}]};}},get PlaylistAPI(){assert.fail("Index must not fetch playlist contents");}};
+ const api=fixture(p), saved=await api.library(0,"listener"), recent=await api.historyPlaylists("listener");
+ assert.deepEqual([...saved.cards].map(x=>x.uri),[uri(1),uri(2)]);
+ assert.deepEqual([...recent.cards].map(x=>x.uri),[uri(1),uri(3),uri(4)]);
+ assert.equal(saved.cards[0].name,saved.cards[1].name);assert.equal(libraryReads,1);assert.equal(historyReads,1);
+ assert.ok(!JSON.stringify(recent).includes("spotify:track:"));
+ assert.ok(recent.cards.every(x=>!x.own&&!x.edit&&!x.pinned));
+});
+test("history-only index reads at most 50 entries, honors identity and never invents playlist IDs",async()=>{
+ const p={username:"a",PlayHistoryAPI:{getContents:async()=>({items:Array.from({length:75},(_,n)=>row(n,"Same title"))})}};const api=fixture(p);
+ assert.equal((await api.historyPlaylists("a")).cards.length,50);
+ assert.equal((await api.historyPlaylists("b")).status,"changed");
+ p.PlayHistoryAPI.getContents=async()=>{p.username="b";return {items:[row(1,"A only")]};};
+ const stale=await api.historyPlaylists("a");assert.equal(stale.status,"changed");assert.equal(stale.cards.length,0);
+ p.username="";assert.equal((await api.historyPlaylists("a")).status,"changed");
+ assert.equal((await api.library()).status,"changed");
+});
+test("0 or denied visible-history playlist contexts is not an excuse to try another endpoint; retry-after respected",async()=>{
+ let reads=0;const p={username:"a",PlayHistoryAPI:{getContents:async()=>{reads++;throw{status:429,headers:{"retry-after":"120"}}}},get LibraryAPI(){assert.fail("No alternate lookup");}};
+ const api=fixture(p);assert.equal((await api.historyPlaylists("a")).retry,120);assert.equal((await api.historyPlaylists("a")).status,"limited");assert.equal(reads,1);
+ p.username="b";p.PlayHistoryAPI.getContents=async()=>({items:[{type:"track",name:"Discover Weekly"}]});
+ const noIds=await api.historyPlaylists("b");assert.equal(noIds.status,"ok");assert.equal(noIds.cards.length,0);
+});
+test("bounded library pages, overfull response and maximum index terminate honestly",async()=>{
+ let reads=0;const p={username:"a",LibraryAPI:{getContents:async()=>{reads++;return{items:Array.from({length:450},(_,i)=>row(i,"Fixture")),totalLength:20000};}}};const api=fixture(p);
+ const start=await api.library(0,"a");assert.equal(start.cards.length,300);assert.equal(start.next,300);
+ const last=await api.library(11700,"a");assert.equal(last.next,null);assert.equal(last.truncated,true);
+ assert.equal((await api.library(12000,"a")).status,"changed");assert.equal(reads,2);
+});

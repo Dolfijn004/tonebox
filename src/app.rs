@@ -1021,10 +1021,6 @@ impl TonApp {
             if let Some(i) = &c.info {
                 app.glyphs.see(&i.user);
             }
-            for card in &c.library {
-                app.glyphs.see(&card.name);
-                app.glyphs.see(&card.sub);
-            }
             if let Some(s) = &c.state {
                 app.glyphs.see(&s.name);
                 app.glyphs.see(&s.album.name);
@@ -1039,10 +1035,8 @@ impl TonApp {
                     app.glyphs.see(&a.name);
                 }
             }
-            if !c.library.is_empty() {
-                app.library = c.library;
-                app.library_loaded = true;
-            }
+            // Do not display the previous listener's library before the live account is known.
+            // Its first page arrives asynchronously; only account-scoped pins/explicit links persist.
             app.info = c.info;
             if let Some(mut s) = c.state {
                 s.playing = false;
@@ -1226,7 +1220,7 @@ impl TonApp {
     fn save_cache(&self) {
         let c = SessionCache {
             info: self.info.clone(),
-            library: self.library.clone(),
+            library: vec![], // never persist provider-discovered library rows or history metadata
             state: self.have_state.then(|| self.state.clone()),
             queue: self.queue.iter().take(20).cloned().collect(),
         };
@@ -1853,6 +1847,7 @@ impl TonApp {
             self.less_motion = system_wants_less_motion();
         }
         self.mixes.weekly.expire(Instant::now());
+        self.mixes.expire_history(Instant::now());
         self.receive_shared_links(ctx);
         self.poll_updates(ctx);
         while let Ok(e) = self.bridge.rx.try_recv() {
@@ -1871,10 +1866,10 @@ impl TonApp {
                         }
                     }
                     if c != Conn::Connected {
-                        if !self.mixes.account.is_empty(){
-                            self.library.clear();
-                            self.library_loaded=false;
-                        }
+                        self.library.clear();
+                        self.library_loaded=false;
+                        self.pages.clear();
+                        self.recs.clear();
                         self.mixes = Default::default();
                         self.engine_ready = false;
                     }
@@ -1883,9 +1878,8 @@ impl TonApp {
                 }
                 Evt::Info(i) => {
                     let previous=self.info.as_ref().map(|p|p.account.as_str()).unwrap_or("");
-                    let changed=previous!=i.account;
                     let known=!previous.is_empty();
-                    self.mixes.identify(&i.account);
+                    let changed=self.mixes.identify(&i.account);
                     if changed {
                         // Never carry links, old track results or previous-account pages across logins.
                         if known {self.pages.clear();} else {self.pages.retain(|_,p|matches!(p,PageData::Loading));}
@@ -1908,6 +1902,13 @@ impl TonApp {
                     // the longer info interval. Drop cached weekly rows rather than displaying them.
                     if let Some(live) = &s.live_account && !self.mixes.account.is_empty() && *live != self.mixes.account {
                         self.mixes.identify("");
+                        self.library.clear();
+                        self.library_loaded=false;
+                        self.pages.clear();
+                        self.recs.clear();
+                        self.library_toggle=None;
+                        self.back.clear(); self.fwd.clear();
+                        if matches!(self.route, Route::Open(_)) {self.route=Route::Home;}
                         self.bridge.send(Cmd::Refresh);
                     }
                     self.observe_shared_play(&s);
@@ -1937,7 +1938,7 @@ impl TonApp {
                     }
                 }
                 Evt::Library(l, account) => {
-                    if account != self.mixes.account {continue;}
+                    if account.is_empty() || account != self.mixes.account || self.conn!=Conn::Connected {continue;}
                     trace("live library");
                     if let Some(t) = self.library_toggle.take() {
                         let has = l.iter().any(|c| c.uri == t.uri);
@@ -1952,8 +1953,16 @@ impl TonApp {
                     self.cache_dirty = true;
                 }
                 Evt::MixPage(offset, page) => {
-                    for card in &page.cards { self.glyphs.see(&card.name); }
-                    self.mixes.accept(offset, page);
+                    if self.conn==Conn::Connected && !self.mixes.account.is_empty() && page.account==self.mixes.account {
+                        for card in &page.cards { self.glyphs.see(&card.name); self.glyphs.see(&card.sub); }
+                        self.mixes.accept(offset, page);
+                    }
+                }
+                Evt::MixHistory(ticket, page) => {
+                    if self.conn==Conn::Connected && !self.mixes.account.is_empty() && page.account==self.mixes.account {
+                        for card in &page.cards { self.glyphs.see(&card.name); self.glyphs.see(&card.sub); }
+                        self.mixes.accept_history(ticket,page,Instant::now());
+                    }
                 }
                 Evt::LibraryEditFailed(save, uri) => {
                     if let Some(t) = self.library_toggle.take() {
@@ -1977,7 +1986,7 @@ impl TonApp {
                     }
                     match r {
                         Ok(mut c) => {
-                            if uri.starts_with("spotify:playlist:") && !c.source_account.is_empty() && c.source_account != self.mixes.account {
+                            if uri.starts_with("spotify:playlist:") && (self.mixes.account.is_empty() || c.source_account != self.mixes.account) {
                                 self.pages.remove(&uri);
                                 continue;
                             }
@@ -2094,6 +2103,16 @@ impl TonApp {
                     self.ask_word_times();
                 }
             }
+        }
+        // First page is visible immediately. In the background, at most one discovery read at a
+        // time: the existing visible history, then incremental saved library pages. No playback.
+        if self.conn==Conn::Connected && !self.mixes.account.is_empty(){
+            if let Some(ticket)=self.mixes.take_history(){
+                self.bridge.send(Cmd::MixHistory{account:self.mixes.account.clone(),ticket});
+            } else if let Some(offset)=self.mixes.take_auto_page(Instant::now()) {
+                self.bridge.send(Cmd::MixPage(offset,self.mixes.account.clone()));
+            }
+            if let Some(delay)=self.mixes.next_discovery_wake(Instant::now()){ctx.request_repaint_after(delay);}
         }
         // A matching live-state event already in the queue wins over the timeout.
         self.pump_shared_links(ctx);
@@ -3510,7 +3529,7 @@ impl TonApp {
                             else if ui.clip_rect().expand(112.).intersects(r){self.cov(&p,r.shrink(4.),&c.img,4.,c.kind=="artist");}
                             if c.pinned && c.kind!="collection" {icons::paint(&p,Rect::from_center_size(r.right_bottom()-vec2(8.,8.),Vec2::splat(13.)),Icon::Pin,self.c("accent"));}
                             resp.widget_info(||egui::WidgetInfo::labeled(egui::Role::Button,true,&c.name));
-                            let resp=resp.on_hover_text(&c.name);
+                            let resp=resp.on_hover_text(format!("{} - {}",c.name,c.sub));
                             if resp.clicked(){self.open_sidebar_card(ui.ctx(),&c.uri);}
                             resp.context_menu(|ui|self.sidebar_context_menu(ui,&c));
                         }

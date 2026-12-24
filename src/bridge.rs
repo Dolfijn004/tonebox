@@ -11,7 +11,7 @@ use serde_json::{Value, json};
 use tungstenite::{Message, WebSocket};
 
 const HELPER: &str = include_str!("bridge.js");
-pub const HELPER_VERSION: u32 = 21;
+pub const HELPER_VERSION: u32 = 22;
 pub const DEFAULT_PORT: u16 = 9222;
 /// The player is read when something is due, not on a fast timer: right after a command, just
 /// after the playing track (or ad) should end, and otherwise every STATE_IDLE_MS (to catch changes
@@ -217,12 +217,15 @@ pub struct LibraryPage {
     pub next: Option<usize>,
     pub status: String,
     pub retry: u32,
+    #[serde(default)]
+    pub truncated: bool,
 }
 #[derive(Clone, Debug)]
 pub enum Cmd {
     Refresh,
     Library,
     MixPage(usize, String),
+    MixHistory { account: String, ticket: u64 },
     Weekly { account: String, uri: String, ticket: u64 },
     Open(String),
     Search(String),
@@ -322,6 +325,7 @@ pub enum Evt {
     State(PlayerState),
     Library(Vec<Card>, String),
     MixPage(usize, LibraryPage),
+    MixHistory(u64, LibraryPage),
     /// Spotify refused a library save (true) or remove for this URI; the window rolls back.
     LibraryEditFailed(bool, String),
     Page(String, Result<Collection, String>),
@@ -580,6 +584,15 @@ impl Worker {
                 }
                 if offset == 0 {page.cards.clear();}
                 self.emit(Evt::MixPage(offset, page));
+            }
+            Cmd::MixHistory { account, ticket } => {
+                let result = self.call(&format!("historyPlaylists({})", js_str(&account)));
+                let page: LibraryPage = match result {
+                    Ok(v) => serde_json::from_value(v).map_err(|e| e.to_string())?,
+                    Err(e) if is_socket_error(&e) => return Err(e),
+                    Err(_) => LibraryPage {account,status:"failed".into(),..Default::default()},
+                };
+                self.emit(Evt::MixHistory(ticket, page));
             }
             Cmd::Weekly { account, uri, ticket } => {
                 let call = format!("weekly({}, {})", js_str(&uri), js_str(&account));
@@ -971,7 +984,7 @@ fn is_socket_error(e: &str) -> bool {
 /// Keeps a command for when the engine is ready. Polls and refreshes are dropped (they happen
 /// anyway); only the last 32 commands are kept.
 fn keep(pending: &mut Vec<Cmd>, c: Cmd) {
-    if matches!(c, Cmd::Refresh | Cmd::Library | Cmd::MixPage(_, _) | Cmd::Weekly { .. }) {
+    if matches!(c, Cmd::Refresh | Cmd::Library | Cmd::MixPage(_, _) | Cmd::MixHistory { .. } | Cmd::Weekly { .. }) {
         return;
     }
     if pending.len() >= 32 {

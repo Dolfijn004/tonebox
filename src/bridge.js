@@ -2,7 +2,7 @@
 // It only reads Spotify's own state and calls Spotify's own player functions,
 // so Spotify's engine keeps doing the streaming, the ads and the rules.
 window.__tonebox = (() => {
-  const V = 21;
+  const V = 22;
   // Only watch Spotify's own privacy switch when Discord sharing is enabled.
   let privateSession = null, unwatch = null, generation = 0;
   function presenceFields(watch, portrait) {
@@ -222,7 +222,7 @@ window.__tonebox = (() => {
       const who = account();
       // One shared first page serves both the sidebar and Home. Further pages are explicit.
       const empty = {account:who, cards:[], spotify:[], personalized:[], next:null, status:"ok", retry:0};
-      if (!Number.isSafeInteger(offset) || offset < 0 || ((offset || expectedAccount) && (!who || who !== expectedAccount))) return {...empty, status:"changed"};
+      if (!who || !Number.isSafeInteger(offset) || offset < 0 || offset >= 12000 || ((offset || expectedAccount) && who !== expectedAccount)) return {...empty, status:"changed"};
       if (remaining(who)) {
         return {...empty, status:"limited", retry:remaining(who)};
       }
@@ -236,8 +236,8 @@ window.__tonebox = (() => {
       if (who !== account()) return {...empty, status:"changed"};
       if (!Array.isArray(L?.items)) return {...empty, status:"failed"};
       const seen = new Set(), cards = [], spotify = [], personalized = [];
-      for (const x of L.items) {
-        if (!x || typeof x.uri !== "string" || seen.has(x.uri)) continue;
+      for (const x of L.items.slice(0,300)) {
+        if (!x || typeof x.uri !== "string" || seen.has(x.uri) || (x.type === "playlist" && !validPlaylist(x.uri))) continue;
         seen.add(x.uri);
         const owner = x.owner || {};
         cards.push({
@@ -249,10 +249,39 @@ window.__tonebox = (() => {
         if (x.isPersonalized === true) personalized.push(x.uri);
         else if (owner.uri === "spotify:user:spotify" || owner.username === "spotify" || owner.id === "spotify") spotify.push(x.uri);
       }
-      const end = offset + L.items.length;
+      const end = offset + Math.min(L.items.length,300);
       const total = [L.totalLength,L.totalCount,L.total].find(v => Number.isSafeInteger(v) && v >= 0);
-      const more = L.items.length > 0 && (total === undefined ? L.items.length === 300 : end < total);
-      return {...empty,cards,spotify,personalized,next:who && more ? end : null};
+      const more = L.items.length > 0 && (total === undefined ? L.items.length >= 300 : end < total);
+      return {...empty,cards,spotify,personalized,next:who && more && end < 12000 ? end : null,truncated:more && end>=12000};
+    },
+    // One bounded, metadata-only scan of the same visible Recently played collection.
+    // Only explicit playlist entities and explicit playlist context objects count: don't infer
+    // a playlist by track title/album, inspect hidden navigation or look up guessed IDs.
+    async historyPlaylists(expected) {
+      const who=account();
+      const empty={account:who,cards:[],spotify:[],personalized:[],next:null,status:"ok",retry:0};
+      if (!who || who!==expected) return {...empty,status:"changed"};
+      if (remaining(who)) return {...empty,status:"limited",retry:remaining(who)};
+      if (typeof Spicetify.Platform.PlayHistoryAPI?.getContents!=="function") return {...empty,status:"unavailable"};
+      let r;
+      try {r=await Spicetify.Platform.PlayHistoryAPI.getContents({limit:50,offset:0});}
+      catch(e){const status=failure(e),retry=status==="limited"?retrySeconds(e):0;if(retry)block(who,retry);return {...empty,status,retry};}
+      if(account()!==who) return {...empty,status:"changed"};
+      if(!Array.isArray(r?.items)) return {...empty,status:"failed"};
+      const seen=new Set(),cards=[],spotify=[],personalized=[];
+      const clean=(s,n)=>typeof s==="string"?s.replace(/[\x00-\x1f\x7f]/g,"").trim().slice(0,n):"";
+      for(const row of r.items.slice(0,50)) {
+        const x=row?.type==="playlist"?row:row?.context;
+        if(!x || !validPlaylist(x.uri) || seen.has(x.uri)) continue;
+        seen.add(x.uri);
+        const owner=x.owner||{};
+        const name=clean(x.name,160)||"Recent playlist (…"+x.uri.slice(-6)+")";
+        const creator=clean(owner.displayName||owner.name,120);
+        cards.push({type:"playlist",uri:x.uri,name,sub:"Recently played"+(creator?" • "+creator:""),img:"",pinned:false,edit:false,own:false});
+        if(x.isPersonalized===true) personalized.push(x.uri);
+        else if(owner.uri==="spotify:user:spotify" || owner.username==="spotify" || owner.id==="spotify") spotify.push(x.uri);
+      }
+      return {...empty,cards,spotify,personalized};
     },
     async liked() {
       const r = await Spicetify.Platform.LibraryAPI.getTracks({ limit: 1000, offset: 0 });

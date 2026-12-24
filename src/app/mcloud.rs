@@ -122,7 +122,7 @@ impl TonApp {
         for c in visible.iter().filter(|c| c.pinned)
             .take(3)
         {
-            picks.push((c.name.clone(), c.uri.clone()));
+            picks.push((Self::sidebar_display_name(c), c.uri.clone()));
         }
         let mut history: Vec<(String, String)> = vec![];
         for route in self.back.iter().rev() {
@@ -130,7 +130,7 @@ impl TonApp {
                 && !history.iter().any(|(_, u)| u == uri)
                 && let Some(c) = visible.iter().find(|c| &c.uri == uri)
             {
-                history.push((c.name.clone(), uri.clone()));
+                history.push((Self::sidebar_display_name(c), uri.clone()));
                 if history.len() == 3 {
                     break;
                 }

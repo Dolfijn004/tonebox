@@ -96,10 +96,18 @@ impl TonApp {
             .library
             .iter()
             .chain(&self.mixes.extra)
+            .chain(self.mixes.history.iter().filter(|c| {
+                !self
+                    .settings
+                    .mix_pins
+                    .history_hidden(&self.mixes.account, &c.uri)
+            }))
             .filter(|c| {
                 c.kind == "playlist"
                     && !c.name.trim().is_empty()
-                    && self.mixes.protected.contains(&c.uri)
+                    && (self.mixes.protected.contains(&c.uri)
+                        || self.mixes.history_protected.contains(&c.uri)
+                        || c.name.eq_ignore_ascii_case("Discover Weekly"))
                     && playlist_uri(&c.uri).as_deref() == Some(c.uri.as_str())
                     && seen.insert(c.uri.as_str())
             })
@@ -143,7 +151,7 @@ impl TonApp {
             return;
         }
         if self.mixes.weekly_setup || source.is_none() {
-            ui.label("Choose your weekly playlist once. ToneBox reads the current list from your Spotify app.");
+            ui.label("Saved and recently played playlists already open directly from Your Library. Choose your own weekly source here only if you want to identify that exact mix.");
             ui.label("Only the link is saved on this device for this account.");
             ui.add_space(8.);
             let options = self.weekly_candidates();
@@ -154,16 +162,16 @@ impl TonApp {
                     .max_height(136.)
                     .show(ui, |ui| {
                         for (uri, name) in options {
-                            if ui
-                                .link(&name)
-                                .on_hover_text(format!(
-                                    "Use this playlist ({})",
-                                    &uri[uri.len() - 6..]
-                                ))
-                                .clicked()
-                            {
-                                self.bind_weekly(Some(&uri));
-                            }
+                            ui.horizontal_wrapped(|ui| {
+                                if ui
+                                    .link(&name)
+                                    .on_hover_text(format!("Use this exact playlist: {uri}"))
+                                    .clicked()
+                                {
+                                    self.bind_weekly(Some(&uri));
+                                }
+                                ui.small(format!("…{}", &uri[uri.len() - 6..]));
+                            });
                         }
                     });
             }
