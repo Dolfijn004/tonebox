@@ -1019,8 +1019,6 @@ mod tests {
                 now += 0.1;
                 let output = ctx.run_ui(RawInput {
                     time: Some(now), screen_rect: Some(Rect::from_min_size(Pos2::ZERO, vec2(1120., 800.))),
-                    // Keep input state in sync with synthetic keyboard events.
-                    modifiers: events.iter().find_map(|e| if let Event::Key {modifiers, ..}=e { Some(*modifiers) } else {None}).unwrap_or_default(),
                     events, ..Default::default()
                 }, |ui| app.collection_page(ui, URI));
                 let mut labels = vec![];
@@ -1053,12 +1051,12 @@ mod tests {
             let card = app.library[0].clone();
             assert!(app.sidebar_pinned(&card), "context menu pin did not apply");
             assert!(visible(&open(&mut app,&mut frame), "Unpin from Your Library"));
-            let key = |k| Event::Key{key:k,physical_key:Some(k),pressed:true,repeat:false,modifiers:Modifiers::ALT};
-            let (_,commands)=frame(&mut app,vec![key(Key::O)]);
+            let key = |k,pressed| Event::Key{key:k,physical_key:Some(k),pressed,repeat:false,modifiers:Modifiers::ALT};
+            let (_,commands)=frame(&mut app,vec![key(Key::O,true)]);
             assert_eq!(commands.iter().filter(|c| matches!(c,egui::OutputCommand::OpenUrl(u) if u.url==URL)).count(), 1);
             // The identical shortcut outside the menu must never launch a browser.
-            frame(&mut app, vec![]);
-            let (_,closed)=frame(&mut app,vec![key(Key::O)]);
+            frame(&mut app, vec![key(Key::O,false)]);
+            let (_,closed)=frame(&mut app,vec![key(Key::O,true)]);
             assert!(!closed.iter().any(|c| matches!(c,egui::OutputCommand::OpenUrl(_))));
             assert!(!rx.try_iter().any(|c| matches!(c,Cmd::Edit{..}|Cmd::Control(..)|Cmd::Play{..})),
                 "pin and external link must not edit a Spotify account or start playback");
