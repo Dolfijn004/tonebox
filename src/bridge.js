@@ -2,7 +2,7 @@
 // It only reads Spotify's own state and calls Spotify's own player functions,
 // so Spotify's engine keeps doing the streaming, the ads and the rules.
 window.__tonebox = (() => {
-  const V = 19;
+  const V = 20;
   // Only watch Spotify's own privacy switch when Discord sharing is enabled.
   let privateSession = null, unwatch = null, generation = 0;
   function presenceFields(watch, portrait) {
@@ -131,6 +131,26 @@ window.__tonebox = (() => {
       source: "spotify", audio: null,
     };
   };
+  // The installed Spotify client is the authority. Never guess a listener's playlist ID
+  // from a search result, a localized name, or somebody else's Discover Weekly link.
+  const account = () => String(Spicetify.Platform.username || Spicetify.Platform.initialUser?.username || "");
+  const validPlaylist = uri => /^spotify:playlist:[A-Za-z0-9]{22}$/.test(uri || "");
+  const failure = e => {
+    const status = Number(e?.status || e?.statusCode || e?.response?.status);
+    if (status === 429) return "limited";
+    if ([401, 403, 404].includes(status)) return "unavailable";
+    return "failed";
+  };
+  const retrySeconds = e => {
+    const h = e?.response?.headers || e?.headers;
+    const raw = h?.get?.("Retry-After") || h?.["retry-after"] || e?.retryAfter;
+    const n = Number(raw) || (raw ? (Date.parse(raw) - Date.now()) / 1000 : 0);
+    return Math.max(60, Math.min(2147483647, Math.ceil(Number.isFinite(n) ? n : 60)));
+  };
+  // An account-wide Retry-After also applies if the person tries a different playlist.
+  let libraryBlockUntil = 0, libraryBlockAccount = "";
+  const remaining = who => who === libraryBlockAccount ? Math.max(0, Math.ceil((libraryBlockUntil-Date.now())/1000)) : 0;
+  const block = (who, seconds) => {libraryBlockAccount=who; libraryBlockUntil=Date.now()+seconds*1000;};
   const api = {
     v: V,
     async info() {
@@ -141,6 +161,7 @@ window.__tonebox = (() => {
       } catch (e) {}
       return {
         user: Spicetify.Platform.initialUser?.displayName || Spicetify.Platform.username || "",
+        account: account(),
         product,
         spotify: Spicetify.Platform.version || "",
         spicetify: Spicetify.Config?.version || "",
@@ -193,30 +214,68 @@ window.__tonebox = (() => {
         buffering: !!d.isBuffering,
       };
     },
-    async library() {
-      const L = await Spicetify.Platform.LibraryAPI.getContents({ limit: 300, offset: 0 });
-      return (L.items || []).map((x) => ({
-        type: x.type,
-        uri: x.uri,
-        name: x.name || "",
-        sub: (typeLabel[x.type] || x.type) + (x.owner?.name ? " • " + x.owner.name : x.artists?.[0]?.name ? " • " + x.artists[0].name : x.publisher?.name ? " • " + x.publisher.name : ""),
-        img: firstImg(x.images),
-        pinned: !!x.pinned,
-        edit: !!x.canAddTo,
-        own: !!x.isOwnedBySelf,
-      }));
+    async library(offset = 0, expectedAccount = "") {
+      const who = account();
+      // One shared first page serves both the sidebar and Home. Further pages are explicit.
+      const empty = {account:who, cards:[], spotify:[], personalized:[], next:null, status:"ok", retry:0};
+      if (!Number.isSafeInteger(offset) || offset < 0 || (offset && (!who || who !== expectedAccount))) return {...empty, status:"changed"};
+      if (remaining(who)) {
+        return {...empty, status:"limited", retry:remaining(who)};
+      }
+      let L;
+      try { L = await Spicetify.Platform.LibraryAPI.getContents({ limit: 300, offset }); }
+      catch (e) {
+        const status = failure(e), retry = status === "limited" ? retrySeconds(e) : 0;
+        if (retry) block(who,retry);
+        return {...empty, status, retry};
+      }
+      if (who !== account()) return {...empty, status:"changed"};
+      if (!Array.isArray(L?.items)) return {...empty, status:"failed"};
+      const seen = new Set(), cards = [], spotify = [], personalized = [];
+      for (const x of L.items) {
+        if (!x || typeof x.uri !== "string" || seen.has(x.uri)) continue;
+        seen.add(x.uri);
+        const owner = x.owner || {};
+        cards.push({
+          type: x.type, uri: x.uri, name: x.name || "",
+          sub: (typeLabel[x.type] || x.type) + (owner.displayName || owner.name ? " • " + (owner.displayName || owner.name) : x.artists?.[0]?.name ? " • " + x.artists[0].name : x.publisher?.name ? " • " + x.publisher.name : ""),
+          img: firstImg(x.images), pinned: !!x.pinned, edit: !!x.canAddTo, own: !!x.isOwnedBySelf,
+        });
+        if (!who || x.type !== "playlist" || !validPlaylist(x.uri)) continue;
+        if (x.isPersonalized === true) personalized.push(x.uri);
+        else if (owner.uri === "spotify:user:spotify" || owner.username === "spotify" || owner.id === "spotify") spotify.push(x.uri);
+      }
+      const end = offset + L.items.length;
+      const total = [L.totalLength,L.totalCount,L.total].find(v => Number.isSafeInteger(v) && v >= 0);
+      const more = L.items.length > 0 && (total === undefined ? L.items.length === 300 : end < total);
+      return {...empty,cards,spotify,personalized,next:who && more ? end : null};
     },
     async liked() {
       const r = await Spicetify.Platform.LibraryAPI.getTracks({ limit: 1000, offset: 0 });
       return { name: "Liked Songs", sub: "Playlist", owner: "", img: "", ctx: "spotify:collection:tracks", tracks: (r.items || []).map(fromPlatformTrack) };
     },
     async playlist(uri) {
-      const [m, c] = await Promise.all([
-        Spicetify.Platform.PlaylistAPI.getMetadata(uri).catch(() => ({})),
-        Spicetify.Platform.PlaylistAPI.getContents(uri, { limit: 1000 }),
-      ]);
-      const own = !!(m.isOwnedBySelf || (m.owner?.username && Spicetify.Platform.username && m.owner.username === Spicetify.Platform.username));
-      return { name: m.name || "", sub: "Playlist", desc: m.description || "", owner: m.owner?.displayName || m.owner?.name || "", img: firstImg(m.images), ctx: uri, tracks: (c.items || []).map(fromPlatformTrack), own };
+      const who = account();
+      const alreadyLimited = remaining(who);
+      let m = {}, c = {}, retry = alreadyLimited, status = retry ? "limited" : "";
+      if (!status) try {
+        m = await Spicetify.Platform.PlaylistAPI.getMetadata(uri) || {};
+      } catch (e) {
+        status = failure(e); retry = status === "limited" ? retrySeconds(e) : 0;
+      }
+      // Use only the client's existing authorized collection command; no alternate endpoints.
+      if ((!status || status === "failed") && who === account()) {
+        try {
+          c = await Spicetify.Platform.PlaylistAPI.getContents(uri, {limit:1000}) || {};
+          status = !Array.isArray(c.items) ? "failed" :
+            !c.items.length && (c.totalLength > 0 || m.totalLength > 0) ? "unavailable" : "";
+        } catch (e) { status = failure(e); retry = status === "limited" ? retrySeconds(e) : 0; }
+      }
+      if (who !== account()) throw Error("Spotify account changed; reopen the playlist.");
+      if (retry && !alreadyLimited) block(who,retry);
+      const own = !!(m.isOwnedBySelf || (m.owner?.username && who && m.owner.username === who));
+      return {name:m.name || "",sub:"Playlist",desc:m.description || "",owner:m.owner?.displayName || m.owner?.name || "",
+        img:firstImg(m.images),ctx:uri,source_account:who,tracks:status ? [] : c.items.flatMap((t,i) => t?.uri ? [fromPlatformTrack(t,i)] : []),own,items_status:status,retry_seconds:retry};
     },
     async album(uri) {
       const r = await Spicetify.GraphQL.Request(Spicetify.GraphQL.Definitions.getAlbum, { uri, locale: "", offset: 0, limit: 300 });

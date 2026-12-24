@@ -1,0 +1,78 @@
+// No real Spotify client, account, media or network. Run: node --test docs/test-personal-playlists.cjs
+const {test} = require('node:test');
+const assert = require('node:assert/strict');
+const fs = require('node:fs'),path=require('node:path'),vm=require('node:vm');
+const helper=fs.readFileSync(path.join(__dirname,'../src/bridge.js'),'utf8');
+const uri=n=>'spotify:playlist:'+String(n).padStart(22,'0');
+const row=(n,name,extra={})=>({type:'playlist',uri:uri(n),name,...extra});
+function fixture(p){
+  const ctx={window:{},Spicetify:{Platform:p}};
+  vm.runInNewContext(helper,ctx);
+  return ctx.window.__tonebox;
+}
+test('real ownership and personalized flags, not localized display names or impersonators',async()=>{
+  const items=[row(1,'Entdecke die Woche',{owner:{uri:'spotify:user:spotify',displayName:'Éditeur'}}),
+    row(2,'Découvertes',{isPersonalized:true}),row(3,'Discover Weekly',{owner:{name:'Spotify',username:'lookalike'}}),
+    row(4,'Editorial',{owner:{id:'spotify'}}),row(1,'duplicate',{isPersonalized:true})];
+  const api=fixture({username:'a',LibraryAPI:{getContents:async()=>({items})}});
+  const r=await api.library();assert.deepEqual([...r.spotify],[uri(1),uri(4)]);
+  assert.deepEqual([...r.personalized],[uri(2)]);assert.equal(r.cards.length,4);assert.equal(r.account,'a');assert.equal(r.next,null);
+});
+test('existing library command only fetches the next page on demand and preserves provider cursor semantics',async()=>{
+  const calls=[];const api=fixture({username:'a',LibraryAPI:{getContents:async({offset})=>{
+    calls.push(offset);return offset===0?{totalLength:3,items:[row(1,'first'),row(2,'next')]}:{totalLength:3,items:[row(3,'last',{owner:{username:'spotify'}})]};}}});
+  const first=await api.library();assert.deepEqual(calls,[0]);assert.equal(first.next,2);
+  assert.equal((await api.library(2,'b')).status,'changed');assert.deepEqual(calls,[0]);
+  const last=await api.library(2,'a');assert.deepEqual([...last.spotify],[uri(3)]);assert.equal(last.next,null);assert.deepEqual(calls,[0,2]);
+});
+test('no account and account change while library is in flight give no personal rows',async()=>{
+  const p={username:'',LibraryAPI:{getContents:async()=>({items:[row(1,'secret',{isPersonalized:true})]})}};
+  const api=fixture(p);const guest=await api.library();assert.equal(guest.personalized.length,0);assert.equal(guest.next,null);
+  p.username='a';p.LibraryAPI.getContents=async()=>{p.username='b';return{items:[row(1,'old account')]};};
+  const changed=await api.library();assert.equal(changed.status,'changed');assert.equal(changed.cards.length,0);
+});
+test('429 obeys Retry-After, no retries or API fanout; other accounts are independent',async()=>{
+  let n=0;const p={username:'a',LibraryAPI:{getContents:async()=>{n++;throw{status:429,headers:{'retry-after':'240'}};}}};
+  const api=fixture(p);const r=await api.library();assert.equal(r.status,'limited');assert.equal(r.retry,240);
+  await api.library();assert.equal(n,1);p.username='b';await api.library();assert.equal(n,2);
+});
+for (const status of [403,404,429,503]) test('readable metadata survives track-list '+status+' without retries, suggestions or playback',async()=>{
+  const calls=[];const p={username:'test',PlaylistAPI:{getMetadata:async()=>{calls.push('meta');return{name:'Real title',owner:{username:'spotify'}};},
+    getContents:async()=>{calls.push('contents');throw{status};}}};
+  const r=await fixture(p).playlist(uri(1));assert.equal(r.name,'Real title');assert.equal(r.ctx,uri(1));assert.equal(r.tracks.length,0);
+  assert.equal(r.items_status,status===429?'limited':status===503?'failed':'unavailable');assert.deepEqual(calls,['meta','contents']);
+});
+test('explicitly denied metadata does not cause a second lookup',async()=>{
+  let contents=0;const api=fixture({username:'test',PlaylistAPI:{getMetadata:async()=>{throw{status:403};},getContents:async()=>{contents++;}}});
+  const r=await api.playlist(uri(1));assert.equal(r.items_status,'unavailable');assert.equal(contents,0);
+});
+test('genuinely empty list distinct from unavailable or malformed response; normal authorized track metadata unaffected',async()=>{
+  const p={username:'a',PlaylistAPI:{getMetadata:async()=>({name:'saved'}),getContents:async()=>({items:[]})}};
+  const api=fixture(p);const r=await api.playlist(uri(1));assert.equal(r.items_status,'');assert.equal(r.tracks.length,0);
+  p.PlaylistAPI.getContents=async()=>({});assert.equal((await api.playlist(uri(1))).items_status,'failed');
+  p.PlaylistAPI.getContents=async()=>({items:[{uri:'spotify:track:synthetic',name:'Fixture only'}]});assert.equal((await api.playlist(uri(1))).tracks[0].name,'Fixture only');
+});
+test('stale response across account switch cannot return other listener metadata',async()=>{
+  const p={username:'a',PlaylistAPI:{getMetadata:async()=>({name:'A only'}),getContents:async()=>{p.username='b';return{items:[]};}}};
+  await assert.rejects(fixture(p).playlist(uri(1)),/account changed/);
+});
+
+test('a playlist Retry-After also gates other tracks metadata and library reads for the same account',async()=>{
+  let lookups=0; const p={username:'a',PlaylistAPI:{getMetadata:async()=>{lookups++;return{name:'Allowed title'};},
+    getContents:async()=>{throw{status:429,headers:{'retry-after':'240'}};}},
+    LibraryAPI:{getContents:()=>{throw Error('must not be reached');}}};
+  const api=fixture(p);
+  assert.equal((await api.playlist(uri(1))).retry_seconds,240);
+  assert.equal((await api.playlist(uri(2))).items_status,'limited');
+  assert.equal((await api.library()).status,'limited');
+  assert.equal(lookups,1);
+});
+test('unreadable metadata is different from denied metadata; official contents still work after a transient title error',async()=>{
+  const p={username:'a',PlaylistAPI:{getMetadata:async()=>{throw{status:500};},
+    getContents:async()=>({items:[null,{name:'Synthetic track',uri:'spotify:track:fixture'}]})}};
+  const r=await fixture(p).playlist(uri(1)); assert.equal(r.items_status,'');assert.equal(r.tracks.length,1);assert.equal(r.tracks[0].idx,1);
+});
+test('an empty contents payload with a known nonzero total is not an empty playlist',async()=>{
+  const p={username:'a',PlaylistAPI:{getMetadata:async()=>({name:'Title',totalLength:30}),getContents:async()=>({items:[]})}};
+  assert.equal((await fixture(p).playlist(uri(1))).items_status,'unavailable');
+});

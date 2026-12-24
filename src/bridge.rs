@@ -11,7 +11,7 @@ use serde_json::{Value, json};
 use tungstenite::{Message, WebSocket};
 
 const HELPER: &str = include_str!("bridge.js");
-pub const HELPER_VERSION: u32 = 19;
+pub const HELPER_VERSION: u32 = 20;
 pub const DEFAULT_PORT: u16 = 9222;
 /// The player is read when something is due, not on a fast timer: right after a command, just
 /// after the playing track (or ad) should end, and otherwise every STATE_IDLE_MS (to catch changes
@@ -74,6 +74,8 @@ fn yes() -> bool {
 
 #[derive(Clone, Debug, Default, Deserialize, Serialize)]
 pub struct Info {
+    #[serde(default, skip_serializing)]
+    pub account: String,
     #[serde(default)]
     pub user: String,
     #[serde(default)]
@@ -163,6 +165,12 @@ pub fn song_link(uri: &str) -> String {
 
 #[derive(Clone, Debug, Default, Deserialize, Serialize)]
 pub struct Collection {
+    #[serde(default, skip_serializing)]
+    pub source_account: String,
+    #[serde(default)]
+    pub items_status: String,
+    #[serde(default)]
+    pub retry_seconds: u32,
     #[serde(default)]
     pub name: String,
     #[serde(default)]
@@ -194,10 +202,21 @@ pub struct SearchResult {
     pub cards: Vec<Card>,
 }
 
+#[derive(Debug, Default, Deserialize)]
+pub struct LibraryPage {
+    pub account: String,
+    pub cards: Vec<Card>,
+    pub spotify: Vec<String>,
+    pub personalized: Vec<String>,
+    pub next: Option<usize>,
+    pub status: String,
+    pub retry: u32,
+}
 #[derive(Clone, Debug)]
 pub enum Cmd {
     Refresh,
     Library,
+    MixPage(usize, String),
     Open(String),
     Search(String),
     /// Read suggested songs for a playlist from Spotify's playlist service.
@@ -295,6 +314,7 @@ pub enum Evt {
     Info(Info),
     State(PlayerState),
     Library(Vec<Card>),
+    MixPage(usize, LibraryPage),
     /// Spotify refused a library save (true) or remove for this URI; the window rolls back.
     LibraryEditFailed(bool, String),
     Page(String, Result<Collection, String>),
@@ -539,9 +559,19 @@ impl Worker {
                 // Ask now: the line that is lit should be right from the first frame.
                 self.next_state = Instant::now();
             }
-            Cmd::Library => {
-                let lib: Vec<Card> = serde_json::from_value(self.call("library()")?).unwrap_or_default();
-                self.emit(Evt::Library(lib));
+            Cmd::Library | Cmd::MixPage(_, _) => {
+                let (offset, expected) = match &c { Cmd::MixPage(n,a) => (*n,a.as_str()), _ => (0,"") };
+                let result = self.call(&format!("library({offset},{})", js_str(expected)));
+                let mut page: LibraryPage = match result {
+                    Ok(v) => serde_json::from_value(v).map_err(|e| e.to_string())?,
+                    Err(e) if is_socket_error(&e) => return Err(e),
+                    Err(_) => LibraryPage {account:expected.into(),status:"failed".into(),..Default::default()},
+                };
+                if offset == 0 && page.status == "ok" {
+                    self.emit(Evt::Library(page.cards.clone()));
+                }
+                page.cards.retain(|c| page.spotify.contains(&c.uri) || page.personalized.contains(&c.uri));
+                self.emit(Evt::MixPage(offset, page));
             }
             Cmd::Open(uri) => {
                 let call = if uri == "spotify:collection:tracks" {
@@ -927,7 +957,7 @@ fn is_socket_error(e: &str) -> bool {
 /// Keeps a command for when the engine is ready. Polls and refreshes are dropped (they happen
 /// anyway); only the last 32 commands are kept.
 fn keep(pending: &mut Vec<Cmd>, c: Cmd) {
-    if matches!(c, Cmd::Refresh | Cmd::Library) {
+    if matches!(c, Cmd::Refresh | Cmd::Library | Cmd::MixPage(_, _)) {
         return;
     }
     if pending.len() >= 32 {

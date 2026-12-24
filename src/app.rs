@@ -40,6 +40,7 @@ mod mcloud;
 #[path = "app/extensions.rs"]
 mod extension_page;
 mod home;
+mod made_for_you;
 mod expressive;
 mod library;
 mod lyrics;
@@ -228,6 +229,8 @@ struct Settings {
     lib_sort: String,
     /// Local pins for Your Library items, so pinning works without a Spotify write.
     lib_pinned: Vec<String>,
+    /// Explicit local playlist bookmarks, namespaced by Spotify account, never sent to Spotify.
+    mix_pins: made_for_you::Pins,
     cover_glow: bool,
     still_sky: bool,
     sky_full_controls: bool,
@@ -265,7 +268,7 @@ struct Settings {
 }
 impl Default for Settings {
     fn default() -> Self {
-        Settings { mcloud_still:false, mcloud_full_controls:false, drastic: Default::default(), discord: Default::default(), theme: String::new(), scheme: String::new(), builtin: String::new(), follow_spicetify: true, show_npv: true, show_left: true, lib_sort: String::new(), lib_pinned: vec![], cover_glow: true, still_sky: false, sky_full_controls: false, right_w: RIGHT_DEFAULT, auto_start: true, hide_engine: true, quit_engine: true, lean_engine: true, custom_css: true, custom_js: false, auto_check_updates: true, skipped_version: String::new(), last_version: String::new(), update_checked_at: 0, update_last_result: String::new(), lyrics_window: false, lyrics_window_rect: [0.0, 0.0, 520.0, 720.0], mini_player: false, mini_rect: [0.0, 0.0, 368.0, 132.0] }
+        Settings { mcloud_still:false, mcloud_full_controls:false, drastic: Default::default(), discord: Default::default(), theme: String::new(), scheme: String::new(), builtin: String::new(), follow_spicetify: true, show_npv: true, show_left: true, lib_sort: String::new(), lib_pinned: vec![], mix_pins: Default::default(), cover_glow: true, still_sky: false, sky_full_controls: false, right_w: RIGHT_DEFAULT, auto_start: true, hide_engine: true, quit_engine: true, lean_engine: true, custom_css: true, custom_js: false, auto_check_updates: true, skipped_version: String::new(), last_version: String::new(), update_checked_at: 0, update_last_result: String::new(), lyrics_window: false, lyrics_window_rect: [0.0, 0.0, 520.0, 720.0], mini_player: false, mini_rect: [0.0, 0.0, 368.0, 132.0] }
     }
 }
 /// TONEBOX_TRACE=1 prints start-up timings (since the process started) for measuring, and every
@@ -504,6 +507,7 @@ pub struct TonApp {
     state: PlayerState,
     state_at: Instant,
     have_state: bool,
+    mixes: made_for_you::Mixes,
     library: Vec<Card>,
     library_loaded: bool,
     lib_filter: Option<&'static str>,
@@ -798,6 +802,7 @@ impl TonApp {
             state: PlayerState::default(),
             state_at: Instant::now(),
             have_state: false,
+            mixes: Default::default(),
             library: vec![],
             library_loaded: false,
             lib_filter: None,
@@ -1440,7 +1445,12 @@ impl TonApp {
             audio::disarm_clear();
         }
         if let Route::Open(uri) = &r {
-            if !matches!(self.pages.get(uri), Some(PageData::Ready(_))) {
+            let fetch = match self.pages.get(uri) {
+                Some(PageData::Loading) => false,
+                Some(PageData::Ready(_)) => self.mixes.revisit_due(uri),
+                _ => true,
+            };
+            if fetch {
                 self.pages.insert(uri.clone(), PageData::Loading);
                 self.bridge.send(Cmd::Open(uri.clone()));
             }
@@ -1851,12 +1861,33 @@ impl TonApp {
                         }
                     }
                     if c != Conn::Connected {
+                        self.mixes = Default::default();
                         self.engine_ready = false;
                     }
                     self.conn = c;
                     self.set_presence_options();
                 }
                 Evt::Info(i) => {
+                    let had_identity = self.info.as_ref().is_some_and(|p| !p.account.is_empty());
+                    if self.mixes.identify(&i.account) {
+                        // Never carry links, old track results or previous-account pages across logins.
+                        if had_identity {
+                            self.pages.clear();
+                        } else {
+                            self.pages.retain(|_, p| matches!(p, PageData::Loading));
+                        }
+                        self.recs.clear();
+                        self.library.clear();
+                        self.library_loaded = false;
+                        self.search_res = None;
+                        self.library_toggle = None;
+                        self.back.clear();
+                        self.fwd.clear();
+                        if had_identity && matches!(self.route, Route::Open(_)) { self.route = Route::Home; }
+                        if had_identity && i.account != self.info.as_ref().unwrap().account {
+                            self.bridge.send(Cmd::Library);
+                        }
+                    }
                     self.info = Some(i);
                     self.cache_dirty = true;
                 }
@@ -1901,6 +1932,10 @@ impl TonApp {
                     self.library_loaded = true;
                     self.cache_dirty = true;
                 }
+                Evt::MixPage(offset, page) => {
+                    for card in &page.cards { self.glyphs.see(&card.name); }
+                    self.mixes.accept(offset, page);
+                }
                 Evt::LibraryEditFailed(save, uri) => {
                     if let Some(t) = self.library_toggle.take() {
                         if t.matches(save, &uri) {
@@ -1916,9 +1951,20 @@ impl TonApp {
                         crate::logger::error(&format!("page load failed ({uri}): {e}"));
                     }
                     match r {
-                        Ok(c) => {
-                            self.pages.insert(uri.clone(), PageData::Ready(c));
+                        Ok(mut c) => {
+                            if uri.starts_with("spotify:playlist:") && !c.source_account.is_empty() && c.source_account != self.mixes.account {
+                                self.pages.remove(&uri);
+                                continue;
+                            }
+                            if uri.starts_with("spotify:playlist:") && c.name.is_empty() {
+                                c.name = self.library.iter().find(|x| x.uri == uri).map(|x|x.name.clone()).unwrap_or_default();
+                            }
+                            let items_readable = c.items_status.is_empty();
                             if uri.starts_with("spotify:playlist:") {
+                                self.mixes.page_read(&uri, c.retry_seconds);
+                            }
+                            self.pages.insert(uri.clone(), PageData::Ready(c));
+                            if items_readable && uri.starts_with("spotify:playlist:") {
                                 self.request_recommendations(&uri);
                             }
                         }
@@ -4067,6 +4113,7 @@ impl TonApp {
             state: PlayerState::default(),
             state_at: Instant::now(),
             have_state: false,
+            mixes: Default::default(),
             library: vec![],
             library_loaded: false,
             lib_filter: None,

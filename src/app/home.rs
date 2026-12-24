@@ -37,6 +37,9 @@ impl TonApp {
                 }
             });
             ui.add_space(16.0);
+            if self.home_chip != 2 {
+                self.made_for_you(ui, pad);
+            }
             // Shortcut grid (eight items, like the original's two rows of four).
             let chip = self.home_chip;
             let mut quick: Vec<Card> = Vec::new();
@@ -89,15 +92,10 @@ impl TonApp {
                 ui.add_space(gap);
             }
             ui.add_space(24.0);
-            let made: Vec<Card> = self.library.iter().filter(|c| home_kind_visible(&c.kind, chip) && (c.sub.contains("Spotify") || c.sub.to_lowercase().contains("made for"))).cloned().collect();
-            let mine: Vec<Card> = self.library.iter().filter(|c| c.kind == "playlist" && home_kind_visible(&c.kind, chip) && !made.iter().any(|m| m.uri == c.uri)).cloned().collect();
+            let mine: Vec<Card> = self.library.iter().filter(|c| c.kind == "playlist" && home_kind_visible(&c.kind, chip)).cloned().collect();
             let albums: Vec<Card> = self.library.iter().filter(|c| c.kind == "album" && home_kind_visible(&c.kind, chip)).cloned().collect();
             let artists: Vec<Card> = self.library.iter().filter(|c| c.kind == "artist" && home_kind_visible(&c.kind, chip)).cloned().collect();
             let podcasts: Vec<Card> = self.library.iter().filter(|c| (c.kind == "show" || c.kind == "audiobook") && home_kind_visible(&c.kind, chip)).cloned().collect();
-            let name = self.info.as_ref().map(|i| i.user.clone()).unwrap_or_default();
-            if !made.is_empty() {
-                self.shelf(ui, pad, "Made for", &name, &made);
-            }
             self.shelf(ui, pad, "", "Your playlists", &mine);
             self.shelf(ui, pad, "", "Albums you saved", &albums);
             self.shelf(ui, pad, "", "Artists you follow", &artists);

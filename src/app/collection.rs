@@ -12,6 +12,7 @@ impl TonApp {
                 ui.vertical_centered(|ui| {
                     ui.label(egui::RichText::new("Couldn't open this page").font(bold(20.0)));
                     ui.label(egui::RichText::new(e).color(sub));
+                    made_for_you::spotify_link(ui, uri);
                     if pill(ui, "Try again", self.c("button"), on(self.c("button")), None).clicked() {
                         self.pages.insert(uri.to_string(), PageData::Loading);
                         self.bridge.send(Cmd::Open(uri.to_string()));
@@ -21,10 +22,51 @@ impl TonApp {
             }
             _ => {
                 ui.add_space(60.0);
-                ui.vertical_centered(|ui| ui.spinner());
+                ui.vertical_centered(|ui| {
+                    ui.spinner();
+                    if self.conn != Conn::Connected {
+                        ui.label("Waiting for your Spotify app.");
+                        made_for_you::spotify_link(ui, uri);
+                    }
+                });
                 return;
             }
         };
+        if !data.items_status.is_empty() {
+            // Metadata and track access are different. Do not render a fake empty table,
+            // actions that require its contents, or trigger recommendation lookups.
+            ui.add_space(24.0);
+            let pad = content_pad(ui.available_width());
+            ui.horizontal(|ui| {
+                ui.add_space(pad);
+                ui.vertical(|ui| {
+                    if !data.img.is_empty() {
+                        let (r,_) = ui.allocate_exact_size(Vec2::splat(112.), Sense::hover());
+                        self.cov(ui.painter(),r,&data.img,5.,false);
+                    }
+                    let name = if data.name.is_empty() {
+                        self.library.iter().find(|c| c.uri == uri).map(|c| c.name.as_str()).filter(|n|!n.is_empty()).unwrap_or("Spotify playlist")
+                    } else { &data.name };
+                    let name = name.to_string();
+                    ui.heading(&name);
+                    if !data.owner.is_empty() { ui.label(&data.owner); }
+                    ui.label(match data.items_status.as_str() {
+                        "limited" => "Spotify is rate-limiting requests. Try again later.",
+                        "unavailable" => "Spotify hasn't shared the track list with ToneBox for this account.",
+                        _ => "The track list couldn't be loaded from Spotify.",
+                    });
+                    made_for_you::spotify_link(ui, uri);
+                    self.mix_pin(ui,uri,&data.name);
+                    if data.items_status != "unavailable" && self.conn == Conn::Connected
+                        && self.mixes.can_retry_page(uri)
+                        && ui.button("Retry track list").clicked() {
+                        self.pages.insert(uri.into(), PageData::Loading);
+                        self.bridge.send(Cmd::Open(uri.into()));
+                    }
+                });
+            });
+            return;
+        }
         let liked = uri == "spotify:collection:tracks";
         // Ownership must survive the playlist leaving Your Library: the page menu still needs
         // Rename and Delete, and saving it again must add an own playlist back as one.
@@ -239,6 +281,10 @@ impl TonApp {
                     ui.label(egui::RichText::new(strip_html(&d)).color(sub).font(regular(13.0)));
                 }
             });
+            if uri.starts_with("spotify:playlist:") {
+                ui.horizontal_wrapped(|ui| { ui.add_space(pad); made_for_you::spotify_link(ui, uri); self.mix_pin(ui,uri,&data.name); });
+                if data.tracks.is_empty() { ui.horizontal(|ui| { ui.add_space(pad); ui.label("No tracks in this playlist."); }); }
+            }
             ui.add_space(16.0);
             let is_artist = uri.starts_with("spotify:artist:");
             if is_artist {

@@ -88,6 +88,7 @@ All screenshots come from the release build in an isolated profile, with the eng
 | **Top bar** | One 64 px bar with the scaled Tonebox logo, back/forward, Home, search, connection dot (hover it for RAM use), **Make it yours** sliders, Scripts menu when your `custom.js` adds buttons, reporter bug, `</>` Customize, avatar, update pill and the window controls. |
 | **Library & pages** | Your library on the left; Home, Search, playlists, albums, artists, Liked Songs, queue and track tables in the main view. Right panel shows Now Playing or the queue. |
 | **Queue** | Drag to reorder rows, clear the queue, jump to what is playing and open the song menu. |
+| **[Made For You](docs/personal-playlists.md)** | Find Discover Weekly and Spotify’s mix hub, browse saved Spotify playlists, open a shared playlist link, or pin it locally for this account. When Spotify withholds the tracks, the page keeps the available metadata and links back to Spotify. |
 | **Playlists & recommendations** | Sort, filter, rename, duplicate and manage playlists. A **Recommended for this playlist** section explains each suggestion and offers **Add to queue** / **Add to playlist**. |
 | **Lyrics** | Reads lyrics from Spotify's own service when a lyrics extension or Premium makes them available; a pop-out lyrics window keeps them on screen. |
 | **Equaliser & Spotify settings** | Six-band equaliser with presets and your own presets, plus stream quality, volume normalisation, crossfade and autoplay. On the free plan Spotify's ads stay untouched — Tonebox never skips, mutes or hides them. |
