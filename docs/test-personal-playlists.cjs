@@ -76,3 +76,53 @@ test('an empty contents payload with a known nonzero total is not an empty playl
   const p={username:'a',PlaylistAPI:{getMetadata:async()=>({name:'Title',totalLength:30}),getContents:async()=>({items:[]})}};
   assert.equal((await fixture(p).playlist(uri(1))).items_status,'unavailable');
 });
+
+for (const tier of ["free","premium"]) test(tier + ": known weekly ID reads same account, real ordered metadata only, no playback",async()=>{
+  let reads=0;
+  const items=[{uri:"spotify:track:"+String(2).padStart(22,"0"),name:"Second"},{uri:"spotify:track:"+String(1).padStart(22,"0"),name:"First"},{uri:"spotify:track:"+String(2).padStart(22,"0"),name:"Second"}];
+  const platform={username:"current",product:tier,PlaylistAPI:{
+    getMetadata:async u=>{assert.equal(u,uri(1));return {name:"Verified mix"};},
+    getContents:async(u,opts)=>{assert.equal(u,uri(1));assert.equal(opts.limit,100);reads++;return {items};}
+  }};
+  const result=await fixture(platform).weekly(uri(1),"current");
+  assert.deepEqual([...result.tracks].map(t=>t.name),["Second","First","Second"]);
+  assert.equal(result.source_account,"current");assert.equal(result.items_status,"");assert.equal(reads,1);
+});
+test("weekly O(1) bounded and honest when the provider ignores its requested limit",async()=>{
+  const items=Array.from({length:145},(_,i)=>({uri:"spotify:track:"+String(i).padStart(22,"0"),name:"Fixture "+i}));
+  const platform={username:"a",PlaylistAPI:{getMetadata:async()=>({}),getContents:async()=>({items})}};
+  const r=await fixture(platform).weekly(uri(1),"a");
+  assert.equal(r.tracks.length,100);assert.equal(r.truncated,true);assert.equal(r.tracks[99].name,"Fixture 99");
+});
+test("weekly never probes without matching identity and real playlist URI",async()=>{
+  const api=fixture({username:"a",get PlaylistAPI(){assert.fail("no engine read");}});
+  for(const [u,a] of [[uri(1),""],[uri(1),"other"],["https://open.spotify.com/playlist-format/discover-weekly","a"],["spotify:track:123","a"]]){
+    await assert.rejects(api.weekly(u,a),/changed/);
+  }
+});
+test("weekly refuses late account switches and withheld or malformed lists, no alternate request",async()=>{
+  for (const status of [401,403,404,429]) {
+    const calls=[];const p={username:"a",PlaylistAPI:{getMetadata:async()=>({name:"Weekly"}),getContents:async()=>{calls.push("read");throw {status};}}};
+    const r=await fixture(p).weekly(uri(1),"a");
+    assert.equal(r.items_status,status===429?"limited":"unavailable");assert.equal(r.tracks.length,0);assert.deepEqual(calls,["read"]);
+  }
+  const p={username:"a",PlaylistAPI:{getMetadata:async()=>({}),getContents:async()=>({items:[null,{}]})}};
+  const api=fixture(p);assert.equal((await api.weekly(uri(1),"a")).items_status,"unavailable");
+  p.PlaylistAPI.getContents=async()=>{p.username="b";return {items:[]};};
+  await assert.rejects(api.weekly(uri(1),"a"),/changed/);
+});
+
+test("explicit logout never falls back to initialUser cached identity for weekly lookup", async()=>{
+ const p={username:"",initialUser:{username:"previous"},get PlaylistAPI(){assert.fail("no lookup after logout");}};
+ await assert.rejects(fixture(p).weekly(uri(1),"previous"),/changed/);
+});
+
+test("weekly projects only bounded display fields, ignoring art, unrelated URI and extra metadata",async()=>{
+ const trackId="spotify:track:"+String(7).padStart(22,"0");
+ const p={username:"a",PlaylistAPI:{getMetadata:async()=>({name:"Weekly",description:"not cached"}),getContents:async()=>({items:[
+  {uri:"https://bad.invalid/media",name:"Not a track"}, {uri:trackId,name:"a".repeat(1600),artists:Array.from({length:64},()=>({name:"Fixture",uri:"file:///not-an-artist"})),album:{images:[{url:"https://bad.invalid/img"}]}}
+ ]})}};
+ const r=await fixture(p).weekly(uri(1),"a");
+ assert.equal(r.partial,true);assert.equal(r.tracks.length,1);assert.equal(r.tracks[0].name.length,512);assert.equal(r.tracks[0].artists.length,32);
+ assert.equal(r.tracks[0].artists[0].uri,"");assert.ok(!JSON.stringify(r).includes("bad.invalid"));assert.ok(!JSON.stringify(r).includes("not cached"));
+});

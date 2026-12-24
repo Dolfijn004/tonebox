@@ -80,7 +80,7 @@ impl TonApp {
         let accent=self.c("accent");
         let base=if uri.ends_with("discover-weekly"){mix(self.c("card"),accent,0.28)}else{self.c("card")};
         p.rect_filled(r,5.,base);
-        icons::paint(p,Rect::from_center_size(r.center(),Vec2::splat(r.width()*0.49)),Icon::Forward,self.c("text"));
+        icons::paint(p,Rect::from_center_size(r.center(),Vec2::splat(r.width()*0.49)),if uri==made_for_you::DISCOVER{Icon::Library}else{Icon::Forward},self.c("text"));
     }
     pub(super) fn sidebar_context_menu(&mut self,ui:&mut Ui,c:&Card) {
         let guarded=self.can_open_without_playlist_action(&c.uri);
@@ -93,8 +93,13 @@ impl TonApp {
                         self.play(&uri, None);
                         ui.close();
                     }
-                    if ui.button(if external.is_some(){"Open on Spotify"}else{"Open"}).clicked() {
+                    if ui.button(if external.is_some() && uri != made_for_you::DISCOVER {"Open on Spotify"}else{"Open"}).clicked() {
                         self.open_sidebar_card(ui.ctx(),&uri);
+                        ui.close();
+                    }
+                    if uri == made_for_you::DISCOVER && ui.button("Manage weekly source").clicked(){
+                        self.mixes.weekly_setup=true;
+                        self.go(Route::Weekly);
                         ui.close();
                     }
                     if c.kind != "collection" {
@@ -230,7 +235,7 @@ impl TonApp {
                 let (rect, resp) = ui.allocate_exact_size(vec2(w, 64.0), Sense::click());
                 let row = rect.shrink2(vec2(8.0, 0.0));
                 let p = ui.painter().clone();
-                let open = self.route == Route::Open(c.uri.clone());
+                let open = self.route == Route::Open(c.uri.clone()) || (c.uri == made_for_you::DISCOVER && self.route == Route::Weekly);
                 // A song dragged over a playlist you can add to lights it up; letting go adds it.
                 let drop_target = c.edit && egui::DragAndDrop::has_payload_of_type::<DragSongs>(ui.ctx());
                 let drop_hover = drop_target && resp.dnd_hover_payload::<DragSongs>().is_some();

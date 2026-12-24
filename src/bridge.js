@@ -2,7 +2,7 @@
 // It only reads Spotify's own state and calls Spotify's own player functions,
 // so Spotify's engine keeps doing the streaming, the ads and the rules.
 window.__tonebox = (() => {
-  const V = 20;
+  const V = 21;
   // Only watch Spotify's own privacy switch when Discord sharing is enabled.
   let privateSession = null, unwatch = null, generation = 0;
   function presenceFields(watch, portrait) {
@@ -133,7 +133,7 @@ window.__tonebox = (() => {
   };
   // The installed Spotify client is the authority. Never guess a listener's playlist ID
   // from a search result, a localized name, or somebody else's Discover Weekly link.
-  const account = () => String(Spicetify.Platform.username || Spicetify.Platform.initialUser?.username || "");
+  const account = () => String(("username" in Spicetify.Platform ? Spicetify.Platform.username : Spicetify.Platform.initialUser?.username) || "");
   const validPlaylist = uri => /^spotify:playlist:[A-Za-z0-9]{22}$/.test(uri || "");
   const failure = e => {
     const status = Number(e?.status || e?.statusCode || e?.response?.status);
@@ -194,6 +194,7 @@ window.__tonebox = (() => {
       const r = d.restrictions || {};
       return {
         ...presenceFields(watch, portrait),
+        live_account: account(),
         playing: !!safe(() => P.isPlaying(), false),
         pos: safe(() => P.getProgress(), 0) || 0,
         dur: safe(() => P.getDuration(), 0) || 0,
@@ -257,7 +258,29 @@ window.__tonebox = (() => {
       const r = await Spicetify.Platform.LibraryAPI.getTracks({ limit: 1000, offset: 0 });
       return { name: "Liked Songs", sub: "Playlist", owner: "", img: "", ctx: "spotify:collection:tracks", tracks: (r.items || []).map(fromPlatformTrack) };
     },
-    async playlist(uri) {
+    // A user-selected real playlist, using the same client read as every playlist.
+    // No dispatch based on Free/Premium, automatic playback or private endpoint fallback.
+    async weekly(uri, expected) {
+      if (!expected || expected !== account() || !validPlaylist(uri)) throw Error("Weekly account or playlist changed");
+      const data = await api.playlist(uri, 100);
+      if (account() !== expected || data.source_account !== expected) throw Error("Weekly account changed");
+      // Project display-only metadata. Do not retain track payloads, descriptions, images,
+      // preview URLs, account profiles or audio analysis; the weekly table needs none of them.
+      const text=(s,n)=>typeof s==="string"?s.slice(0,n):"";
+      const media=/^spotify:(track|episode):[A-Za-z0-9]{22}$/;
+      const ref=(s,kind)=>typeof s==="string" && s.startsWith("spotify:"+kind+":") &&
+        /^[A-Za-z0-9]{22}$/.test(s.slice(("spotify:"+kind+":").length)) ? s : "";
+      const tracks=data.tracks.filter(t=>media.test(t.uri)).map(t=>({
+        uri:t.uri,uid:text(t.uid,256),name:text(t.name,512),ms:Number.isFinite(t.ms)?t.ms:0,idx:t.idx,
+        playable:t.playable,explicit:t.explicit,album:{name:text(t.album?.name,512),uri:ref(t.album?.uri,"album")},
+        artists:t.artists.slice(0,32).map(a=>({name:text(a.name,256),uri:ref(a.uri,"artist")}))
+      }));
+      return {ctx:uri,source_account:expected,name:text(data.name,512),tracks,
+        items_status:!data.items_status && data.tracks.length && !tracks.length?"unavailable":data.items_status,
+        retry_seconds:data.retry_seconds,truncated:data.truncated,partial:!!data.partial || tracks.length!==data.tracks.length};
+
+    },
+    async playlist(uri, limit = 1000) {
       const who = account();
       const alreadyLimited = remaining(who);
       let m = {}, c = {}, retry = alreadyLimited, status = retry ? "limited" : "";
@@ -269,7 +292,7 @@ window.__tonebox = (() => {
       // Use only the client's existing authorized collection command; no alternate endpoints.
       if ((!status || status === "failed") && who === account()) {
         try {
-          c = await Spicetify.Platform.PlaylistAPI.getContents(uri, {limit:1000}) || {};
+          c = await Spicetify.Platform.PlaylistAPI.getContents(uri, {limit}) || {};
           status = !Array.isArray(c.items) ? "failed" :
             !c.items.length && (c.totalLength > 0 || m.totalLength > 0) ? "unavailable" : "";
         } catch (e) { status = failure(e); retry = status === "limited" ? retrySeconds(e) : 0; }
@@ -277,8 +300,10 @@ window.__tonebox = (() => {
       if (who !== account()) throw Error("Spotify account changed; reopen the playlist.");
       if (retry && !alreadyLimited) block(who,retry);
       const own = !!(m.isOwnedBySelf || (m.owner?.username && who && m.owner.username === who));
+      const tracks=status ? [] : c.items.slice(0,limit).flatMap((t,i) => t?.uri ? [fromPlatformTrack(t,i)] : []);
+      if (!status && c.items.length && !tracks.length) status="unavailable";
       return {name:m.name || "",sub:"Playlist",desc:m.description || "",owner:m.owner?.displayName || m.owner?.name || "",
-        img:firstImg(m.images),ctx:uri,source_account:who,tracks:status ? [] : c.items.flatMap((t,i) => t?.uri ? [fromPlatformTrack(t,i)] : []),own,items_status:status,retry_seconds:retry};
+        img:firstImg(m.images),ctx:uri,source_account:who,partial:!status && (tracks.length < Math.min(limit,c.items.length) || c.items.length < Math.min(limit,c.totalLength || m.totalLength || 0)),truncated:!status && (c.items.length > limit || c.totalLength > limit || m.totalLength > limit),tracks,own,items_status:status,retry_seconds:retry};
     },
     async album(uri) {
       const r = await Spicetify.GraphQL.Request(Spicetify.GraphQL.Definitions.getAlbum, { uri, locale: "", offset: 0, limit: 300 });

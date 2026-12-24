@@ -2,8 +2,12 @@
 //! crawler, library write or attempt to retrieve protected tracks through another service.
 use super::*;
 
+#[path = "weekly.rs"]
+mod weekly;
+pub(super) use weekly::WeeklyView;
+
 const HUB: &str = "https://open.spotify.com/genre/0JQ5DAt0tbjZptfcdMSKl3";
-const DISCOVER: &str = "https://open.spotify.com/playlist-format/discover-weekly";
+pub(super) const DISCOVER: &str = "https://open.spotify.com/playlist-format/discover-weekly";
 
 /// Accept only an actual playlist on Spotify's canonical host, not arbitrary outbound URLs.
 pub(super) fn playlist_uri(raw: &str) -> Option<String> {
@@ -52,6 +56,7 @@ pub(super) fn spotify_link(ui: &mut Ui, uri: &str) {
 #[derive(Clone, Debug, Default, Serialize, Deserialize)]
 #[serde(default)]
 struct AccountLibrary {
+    weekly_uri: Option<String>, // explicit source only; never persist its tracks
     links: Vec<(String, String)>,
     pinned: Vec<String>,
     unpinned: Vec<String>, // explicit overrides for Spotify's existing pin marks
@@ -73,6 +78,26 @@ impl Pins {
         } else {
             self.0.get(account)
         }
+    }
+    pub(super) fn weekly_uri(&self, account: &str) -> Option<&str> {
+        self.account(account)?
+            .weekly_uri
+            .as_deref()
+            .filter(|u| playlist_uri(u).as_deref() == Some(*u))
+    }
+    fn set_weekly(&mut self, account: &str, raw: Option<&str>) -> bool {
+        if account.is_empty() {
+            return false;
+        }
+        let uri = match raw {
+            Some(x) => match playlist_uri(x) {
+                Some(uri) => Some(uri),
+                None => return false,
+            },
+            None => None,
+        };
+        self.0.entry(account.to_string()).or_default().weekly_uri = uri;
+        true
     }
     fn add(&mut self, account: &str, uri: &str, title: &str) -> bool {
         if account.is_empty() || playlist_uri(uri).as_deref() != Some(uri) {
@@ -169,7 +194,16 @@ impl Pins {
                 kind: "playlist".into(),
                 uri: (*uri).into(),
                 name: (*name).into(),
-                sub: "Spotify shortcut · Opens in Spotify".into(),
+                sub: if *uri == DISCOVER {
+                    if self.weekly_uri(account).is_some() {
+                        "Weekly mix · Linked in ToneBox"
+                    } else {
+                        "Weekly mix · Choose your source"
+                    }
+                } else {
+                    "Spotify shortcut · Opens in Spotify"
+                }
+                .into(),
                 pinned: *uri == DISCOVER,
                 ..Default::default()
             })
@@ -223,6 +257,9 @@ pub(super) struct Mixes {
     input: String,
     title: String,
     expanded: bool,
+    pub(super) weekly: WeeklyView,
+    pub(super) weekly_setup: bool,
+    weekly_input: String,
     views: HashMap<String, (Instant, u32)>,
 }
 impl Mixes {
@@ -363,7 +400,9 @@ impl TonApp {
                 .is_some_and(|p| matches!(p,PageData::Ready(c) if !c.items_status.is_empty()))
     }
     pub(super) fn open_sidebar_card(&mut self, ctx: &egui::Context, uri: &str) {
-        if let Some(url) = official_shortcut(uri) {
+        if uri == DISCOVER {
+            self.go(Route::Weekly);
+        } else if let Some(url) = official_shortcut(uri) {
             ctx.open_url(egui::OpenUrl::new_tab(url));
         } else {
             self.go(Route::Open(uri.into()));
@@ -373,6 +412,12 @@ impl TonApp {
         self.settings
             .mix_pins
             .remove_local(&self.mixes.account, uri);
+        if uri == DISCOVER {
+            self.settings.mix_pins.set_weekly(&self.mixes.account, None);
+            self.mixes.weekly = WeeklyView::Empty;
+            self.mixes.weekly_setup = false;
+            self.mixes.weekly_input.clear();
+        }
         self.save_settings();
     }
     pub(super) fn mix_pin(&mut self, ui: &mut Ui, uri: &str, name: &str) {
@@ -526,6 +571,276 @@ mod tests {
             personalized: if personal { vec![URI.into()] } else { vec![] },
             ..Default::default()
         }
+    }
+    fn weekly_collection(who: &str) -> Collection {
+        Collection {
+            ctx: URI.into(),
+            source_account: who.into(),
+            name: "Tuesday's list".into(),
+            tracks: vec![Track {
+                name: "Synthetic, no media".into(),
+                ..Default::default()
+            }],
+            ..Default::default()
+        }
+    }
+    #[test]
+    fn weekly_link_is_user_confirmed_per_account_not_inferred_from_english_title() {
+        let ctx = egui::Context::default();
+        let mut a = TonApp::test_app(&ctx);
+        a.mixes.identify("A");
+        let p = page("A", true, None);
+        a.library = p.cards.clone();
+        a.library.push(Card {
+            kind: "playlist".into(),
+            name: "Discover Weekly".into(),
+            uri: "spotify:playlist:aaaaaaaaaaaaaaaaaaaaab".into(),
+            ..Default::default()
+        });
+        a.mixes.accept(0, p);
+        assert_eq!(
+            a.weekly_candidates(),
+            vec![(URI.into(), "Fixture mix".into())]
+        );
+        assert!(a.settings.mix_pins.weekly_uri("A").is_none());
+        assert!(!a.settings.mix_pins.set_weekly("", Some(URI)));
+        assert!(!a.settings.mix_pins.set_weekly("A", Some(DISCOVER)));
+        assert!(a.settings.mix_pins.set_weekly("A", Some(URI)));
+        let v = serde_json::to_string(&a.settings).unwrap();
+        assert!(!v.contains("Synthetic, no media"));
+        let p: Settings = serde_json::from_str(&v).unwrap();
+        assert_eq!(p.mix_pins.weekly_uri("A"), Some(URI));
+        assert_eq!(p.mix_pins.weekly_uri("B"), None);
+        a.mixes.weekly_input = "A's unsubmitted input".into();
+        a.mixes.identify("B");
+        assert!(a.mixes.weekly_input.is_empty() && a.weekly_candidates().is_empty());
+        a.settings.mix_pins.set_weekly("A", None);
+        assert_eq!(a.settings.mix_pins.weekly_uri("A"), None);
+    }
+    #[test]
+    fn native_weekly_choose_library_row_fetch_once_and_receive_ordered_result() {
+        let ctx = egui::Context::default();
+        let mut a = TonApp::test_app(&ctx);
+        a.install_style(&ctx, crate::spicetify::Theme::default());
+        let (tx, cmd) = std::sync::mpsc::channel();
+        a.bridge.tx = tx;
+        let (events, rx) = std::sync::mpsc::channel();
+        a.bridge.rx = rx;
+        a.mixes.identify("fixture");
+        let p = page("fixture", true, None);
+        a.library = p.cards.clone();
+        a.mixes.accept(0, p);
+        a.library_loaded = true;
+        a.settings.show_npv = false;
+        a.open_sidebar_card(&ctx, DISCOVER);
+        let mut textures = HashMap::<egui::TextureId, egui::ColorImage>::new();
+        let frame = |a: &mut TonApp,
+                     time: f64,
+                     events: Vec<egui::Event>,
+                     textures: &mut HashMap<_, _>,
+                     save: bool| {
+            let mut out = ctx.run_ui(
+                egui::RawInput {
+                    screen_rect: Some(Rect::from_min_size(egui::Pos2::ZERO, vec2(1280., 760.))),
+                    time: Some(time),
+                    events,
+                    ..Default::default()
+                },
+                |ui| {
+                    a.workspace_panels(ui);
+                },
+            );
+            for (id, deltas) in std::mem::take(&mut out.textures_delta.set) {
+                for d in deltas {
+                    let egui::ImageData::Color(im) = d.image;
+                    if let Some([x, y]) = d.pos {
+                        let t: &mut egui::ColorImage = textures.get_mut(&id).unwrap();
+                        for j in 0..im.height() {
+                            for k in 0..im.width() {
+                                t[(x + k, y + j)] = im[(k, j)];
+                            }
+                        }
+                    } else {
+                        textures.insert(id, (*im).clone());
+                    }
+                }
+            }
+            assert!(
+                !out.platform_output
+                    .commands
+                    .iter()
+                    .any(|c| matches!(c, egui::OutputCommand::OpenUrl(_)))
+            );
+            let boxes = text_boxes(&out.shapes);
+            if save && let Some(path) = std::env::var_os("TONEBOX_WEEKLY_NATIVE_PREVIEW") {
+                let mesh = ctx.tessellate(out.shapes, out.pixels_per_point);
+                super::super::marketplace_capture::raster(1280, 760, textures, mesh)
+                    .save(path)
+                    .unwrap();
+            }
+            boxes
+        };
+        frame(&mut a, 1., vec![], &mut textures, false);
+        let shown = frame(&mut a, 2., vec![], &mut textures, false);
+        let pos = shown
+            .iter()
+            .filter(|(s, _)| s == "Fixture mix")
+            .max_by(|a, b| a.1.center().x.total_cmp(&b.1.center().x))
+            .unwrap()
+            .1
+            .center();
+        let click = |pressed| egui::Event::PointerButton {
+            pos,
+            button: egui::PointerButton::Primary,
+            pressed,
+            modifiers: Default::default(),
+        };
+        frame(
+            &mut a,
+            3.,
+            vec![egui::Event::PointerMoved(pos), click(true)],
+            &mut textures,
+            false,
+        );
+        frame(&mut a, 3.1, vec![click(false)], &mut textures, false);
+        frame(&mut a, 3.2, vec![], &mut textures, false);
+        let [
+            Cmd::Weekly {
+                account,
+                uri,
+                ticket,
+            },
+        ] = &cmd.try_iter().collect::<Vec<_>>()[..]
+        else {
+            panic!("expected exactly one authorized metadata read")
+        };
+        assert_eq!(uri, URI);
+        assert_eq!(account, "fixture");
+        let mut c = weekly_collection("fixture");
+        c.tracks = (1..=6)
+            .map(|i| Track {
+                uri: format!("spotify:track:{i:022}"),
+                name: format!("Fixture track {i:02}"),
+                album: bridge::Named {
+                    name: "Synthetic album".into(),
+                    ..Default::default()
+                },
+                artists: vec![bridge::Named {
+                    name: "Test artist".into(),
+                    ..Default::default()
+                }],
+                ms: 150000.,
+                playable: true,
+                ..Default::default()
+            })
+            .collect();
+        c.name = "Weekly mix (synthetic preview)".into();
+        events
+            .send(Evt::Weekly(account.clone(), uri.clone(), *ticket, Ok(c)))
+            .unwrap();
+        a.pump(&ctx);
+        let verified = frame(&mut a, 4., vec![], &mut textures, true);
+        assert!(verified.iter().any(|(s, _)| s == "Fixture track 06"));
+        assert!(!cmd.try_iter().any(|c| matches!(
+            c,
+            Cmd::Play { .. }
+                | Cmd::Weekly { .. }
+                | Cmd::Open(_)
+                | Cmd::Edit { .. }
+                | Cmd::Recommendations { .. }
+        )));
+        let switched = PlayerState {
+            live_account: Some("other".into()),
+            ..Default::default()
+        };
+        events.send(Evt::State(switched)).unwrap();
+        a.pump(&ctx);
+        assert!(a.mixes.account.is_empty());
+        assert!(
+            !frame(&mut a, 5., vec![], &mut textures, false)
+                .iter()
+                .any(|(s, _)| s.contains("Fixture track"))
+        );
+    }
+    #[test]
+    fn weekly_cache_ttl_stale_tickets_revocation_and_account_isolation() {
+        let now = Instant::now();
+        let mut v = WeeklyView::Empty;
+        let old = v.begin(now, false).unwrap();
+        assert!(v.begin(now, true).is_none());
+        v.accept(old, "A", URI, Ok(weekly_collection("A")), now);
+        assert!(matches!(v, WeeklyView::Ready(_, _)));
+        assert!(v.begin(now, false).is_none());
+        assert!(v.begin(now + Duration::from_secs(29), true).is_none());
+        v.expire(now + WeeklyView::TTL);
+        assert!(matches!(v, WeeklyView::Empty));
+        let current = v.begin(now + WeeklyView::TTL, false).unwrap();
+        assert_ne!(old, current);
+        v.accept(old, "A", URI, Ok(weekly_collection("A")), now);
+        assert!(matches!(v,WeeklyView::Loading(id) if id==current));
+        v.accept(current, "A", URI, Ok(weekly_collection("B")), now);
+        assert!(matches!(v, WeeklyView::Unavailable(_, _)));
+        let next = v.begin(now + Duration::from_secs(61), true).unwrap();
+        let mut denied = weekly_collection("A");
+        denied.items_status = "limited".into();
+        denied.retry_seconds = 301;
+        v.accept(next, "A", URI, Ok(denied), now);
+        assert!(v.begin(now + Duration::from_secs(300), true).is_none());
+        let again = v.begin(now + Duration::from_secs(301), true).unwrap();
+        let mut malformed = weekly_collection("A");
+        malformed.tracks.resize(101, Track::default());
+        v.accept(again, "A", URI, Ok(malformed), now);
+        assert!(matches!(v, WeeklyView::Unavailable(_, _)));
+    }
+    #[test]
+    fn weekly_native_readable_and_refused_frames_never_emit_play_on_open() {
+        let ctx = egui::Context::default();
+        let mut app = TonApp::test_app(&ctx);
+        app.install_style(&ctx, crate::spicetify::Theme::default());
+        app.mixes.identify("A");
+        app.settings.mix_pins.set_weekly("A", Some(URI));
+        app.route = Route::Weekly;
+        let now = Instant::now();
+        let id = app.mixes.weekly.begin(now, false).unwrap();
+        app.mixes
+            .weekly
+            .accept(id, "A", URI, Ok(weekly_collection("A")), now);
+        let frame = |app: &mut TonApp| {
+            let o = ctx.run_ui(
+                egui::RawInput {
+                    screen_rect: Some(Rect::from_min_size(egui::Pos2::ZERO, vec2(1100., 760.))),
+                    ..Default::default()
+                },
+                |ui| app.weekly_page(ui),
+            );
+            assert!(
+                !o.platform_output
+                    .commands
+                    .iter()
+                    .any(|c| matches!(c, egui::OutputCommand::OpenUrl(_)))
+            );
+            text_boxes(&o.shapes)
+                .into_iter()
+                .map(|(s, _)| s)
+                .collect::<Vec<_>>()
+        };
+        let ok = frame(&mut app);
+        assert!(ok.iter().any(|s| s == "Synthetic, no media"));
+        assert!(ok.iter().any(|s| s == "Open playlist on Spotify"));
+        app.mixes.weekly = WeeklyView::Unavailable("unavailable".into(), now);
+        let denied = frame(&mut app);
+        assert!(denied.iter().any(|s| s.contains("has not shared")));
+        assert!(
+            !denied
+                .iter()
+                .any(|s| s.contains("Synthetic, no media") || s.contains("is empty"))
+        );
+        app.mixes.identify("");
+        assert!(
+            frame(&mut app)
+                .iter()
+                .any(|s| s.contains("Connect your Spotify"))
+        );
     }
     #[test]
     fn exact_playlist_links_only() {
@@ -706,7 +1021,7 @@ mod tests {
         boxes
     }
     #[test]
-    fn native_discover_shortcut_opens_exact_url_in_both_sidebar_modes() {
+    fn native_discover_opens_in_tonebox_in_both_sidebar_modes() {
         for width in [800., 1280., 1920.] {
             for expanded in [false, true] {
                 let ctx = egui::Context::default();
@@ -763,13 +1078,13 @@ mod tests {
                 );
                 let out = frame(&mut app, 3.1, vec![click(false)]);
                 assert!(
-                    out.platform_output
+                    !out.platform_output
                         .commands
                         .iter()
                         .any(|c| matches!(c,egui::OutputCommand::OpenUrl(u) if u.url==DISCOVER)),
                     "{width}, expanded={expanded}"
                 );
-                assert!(matches!(app.route, Route::Home));
+                assert!(matches!(app.route, Route::Weekly));
                 assert!(app.pages.is_empty());
             }
         }

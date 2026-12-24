@@ -11,7 +11,7 @@ use serde_json::{Value, json};
 use tungstenite::{Message, WebSocket};
 
 const HELPER: &str = include_str!("bridge.js");
-pub const HELPER_VERSION: u32 = 20;
+pub const HELPER_VERSION: u32 = 21;
 pub const DEFAULT_PORT: u16 = 9222;
 /// The player is read when something is due, not on a fast timer: right after a command, just
 /// after the playing track (or ad) should end, and otherwise every STATE_IDLE_MS (to catch changes
@@ -34,6 +34,8 @@ pub struct Named {
 
 #[derive(Clone, Debug, Default, Deserialize, Serialize)]
 pub struct PlayerState {
+    #[serde(default, skip_serializing)]
+    pub live_account: Option<String>,
     // Never persist Discord-specific personal data in Tonebox's startup cache.
     #[serde(default, skip_serializing)]
     pub private_session: Option<bool>,
@@ -172,6 +174,10 @@ pub struct Collection {
     #[serde(default)]
     pub retry_seconds: u32,
     #[serde(default)]
+    pub truncated: bool,
+    #[serde(default)]
+    pub partial: bool,
+    #[serde(default)]
     pub name: String,
     #[serde(default)]
     pub sub: String,
@@ -217,6 +223,7 @@ pub enum Cmd {
     Refresh,
     Library,
     MixPage(usize, String),
+    Weekly { account: String, uri: String, ticket: u64 },
     Open(String),
     Search(String),
     /// Read suggested songs for a playlist from Spotify's playlist service.
@@ -318,6 +325,7 @@ pub enum Evt {
     /// Spotify refused a library save (true) or remove for this URI; the window rolls back.
     LibraryEditFailed(bool, String),
     Page(String, Result<Collection, String>),
+    Weekly(String, String, u64, Result<Collection, String>),
     Search(String, Result<SearchResult, String>),
     /// Suggested songs for a playlist: the raw candidates from the engine, to be ranked by
     /// `recommend::build_recommendations`.
@@ -573,6 +581,11 @@ impl Worker {
                 if offset == 0 {page.cards.clear();}
                 self.emit(Evt::MixPage(offset, page));
             }
+            Cmd::Weekly { account, uri, ticket } => {
+                let call = format!("weekly({}, {})", js_str(&uri), js_str(&account));
+                let r = self.call(&call).and_then(|v| serde_json::from_value::<Collection>(v).map_err(|e| e.to_string()));
+                self.emit(Evt::Weekly(account, uri, ticket, r));
+            }
             Cmd::Open(uri) => {
                 let call = if uri == "spotify:collection:tracks" {
                     "liked()".to_string()
@@ -782,6 +795,7 @@ impl Worker {
         // Nothing changed (paused, same track): don't wake the window up for it.
         let mut v = serde_json::to_value(&st).unwrap_or_default();
         v["pos"] = Value::Null;
+        v["live_account"] = json!(st.live_account); // dedup locally, never written to session cache
         if self.presence_watch.0 {v["private_session"]=json!(st.private_session);v["profile_image"]=json!(st.profile_image);}
         let key = v.to_string();
         // While playing, the window moves the bar itself; only a jump (a seek made elsewhere) counts.
@@ -957,7 +971,7 @@ fn is_socket_error(e: &str) -> bool {
 /// Keeps a command for when the engine is ready. Polls and refreshes are dropped (they happen
 /// anyway); only the last 32 commands are kept.
 fn keep(pending: &mut Vec<Cmd>, c: Cmd) {
-    if matches!(c, Cmd::Refresh | Cmd::Library | Cmd::MixPage(_, _)) {
+    if matches!(c, Cmd::Refresh | Cmd::Library | Cmd::MixPage(_, _) | Cmd::Weekly { .. }) {
         return;
     }
     if pending.len() >= 32 {

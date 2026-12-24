@@ -389,6 +389,7 @@ const UPDATE_NOTICE_DELAY: Duration = Duration::from_millis(900);
 #[derive(Clone, PartialEq, Debug)]
 enum Route {
     Home,
+    Weekly,
     Search,
     Open(String),
     Spicetify,
@@ -1794,6 +1795,12 @@ impl TonApp {
                     g.see(&c.sub);
                 }
             }
+            Evt::Weekly(account, uri, _, Ok(c)) if self.conn == Conn::Connected && account == &self.mixes.account
+                && self.settings.mix_pins.weekly_uri(account) == Some(uri.as_str()) && c.source_account == *account
+                && c.ctx == *uri && c.items_status.is_empty() && c.tracks.len() <= 100 => {
+                g.see(&c.name);
+                for t in &c.tracks {track(g,t);}
+            }
             Evt::Page(_, Ok(c)) => {
                 g.see(&c.name);
                 g.see(&c.desc);
@@ -1843,6 +1850,7 @@ impl TonApp {
             self.less_motion_at = Instant::now();
             self.less_motion = system_wants_less_motion();
         }
+        self.mixes.weekly.expire(Instant::now());
         self.receive_shared_links(ctx);
         self.poll_updates(ctx);
         while let Ok(e) = self.bridge.rx.try_recv() {
@@ -1894,6 +1902,12 @@ impl TonApp {
                     self.cache_dirty = true;
                 }
                 Evt::State(s) => {
+                    // A logged-out or switched identity can arrive on the local state poll before
+                    // the longer info interval. Drop cached weekly rows rather than displaying them.
+                    if let Some(live) = &s.live_account && !self.mixes.account.is_empty() && *live != self.mixes.account {
+                        self.mixes.identify("");
+                        self.bridge.send(Cmd::Refresh);
+                    }
                     self.observe_shared_play(&s);
                     if !self.live_state {
                         self.live_state = true;
@@ -1947,6 +1961,12 @@ impl TonApp {
                         } else {
                             self.library_toggle = Some(t);
                         }
+                    }
+                }
+                Evt::Weekly(account, uri, ticket, r) => {
+                    let linked = self.settings.mix_pins.weekly_uri(&self.mixes.account);
+                    if self.conn == Conn::Connected && account == self.mixes.account && linked == Some(uri.as_str()) {
+                        self.mixes.weekly.accept(ticket, &account, &uri, r, Instant::now());
                     }
                 }
                 Evt::Page(uri, r) => {
@@ -2745,13 +2765,14 @@ impl TonApp {
         // The engine answers, but the part Tonebox talks to did not load: say why, with one button
         // that repairs it, instead of a page that spins or a play button that does nothing.
         if let Some(reason) = self.engine_broken.clone() {
-            if matches!(self.route, Route::Home | Route::Search | Route::Open(_)) {
+            if matches!(self.route, Route::Weekly | Route::Home | Route::Search | Route::Open(_)) {
                 self.engine_broken_card(ui, &reason);
                 return;
             }
         }
         match self.route.clone() {
             Route::Home => self.home(ui),
+            Route::Weekly => self.weekly_page(ui),
             Route::Search => self.search_page(ui),
             Route::Open(uri) => self.collection_page(ui, &uri),
             Route::Spicetify => self.spicetify_page(ui),
