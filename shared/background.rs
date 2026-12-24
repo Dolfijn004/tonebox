@@ -46,7 +46,7 @@ mod tests {
         };
         #[link(name = "kernel32")]
         unsafe extern "system" {
-            fn GetConsoleWindow() -> isize;
+            fn GetConsoleWindow() -> *mut std::ffi::c_void;
             fn FreeConsole() -> i32;
             fn AttachConsole(pid: u32) -> i32;
         }
@@ -63,12 +63,12 @@ mod tests {
         }
         #[link(name = "user32")]
         unsafe extern "system" {
-            fn IsWindowVisible(hwnd: isize) -> i32;
+            fn IsWindowVisible(hwnd: *mut std::ffi::c_void) -> i32;
         }
         let hwnd = unsafe { GetConsoleWindow() };
-        let visible = hwnd != 0 && unsafe { IsWindowVisible(hwnd) } != 0;
+        let visible = !hwnd.is_null() && unsafe { IsWindowVisible(hwnd) } != 0;
         assert!(!visible, "the native child got a visible console");
-        println!("TONEBOX_PROBE_NO_VISIBLE_CONSOLE handle={hwnd}");
+        println!("TONEBOX_PROBE_NO_VISIBLE_CONSOLE handle={hwnd:p}");
     }
 
     #[test]
