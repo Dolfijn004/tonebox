@@ -1,18 +1,14 @@
-## ToneBox 0.2.1 - Open Discover Weekly inside ToneBox
+## ToneBox 0.2.1 — Personal playlists and a cleaner, quieter player
 
-### Native weekly discovery, with a real source
-- In 0.2.0 the built-in Discover Weekly shortcut opened Spotify's format page on both Free and Premium. It now opens a native ToneBox page instead.
-- Choose your actual personalized list from the signed-in Spotify library, or copy its real Spotify Share link once. A title alone never determines which account's list to open. You can change or forget the local association without changing Spotify's library.
-- Your selected playlist opens in the ordinary sidebar, including compact and Marketplace-theme layouts. When Spotify supplies playlist items, the native table displays their real order. The original Spotify link stays available.
-- ToneBox keeps at most 100 playlist items in memory for up to 15 minutes. While the native page is open the list refreshes after expiry; reopen or choose Refresh to request current data. Account switches, logout, reconnect, changing the source and restart clear cached items. Only the selected URI is stored locally for the identified account.
+### Your real playlists, without repeated setup
+- On startup the existing signed-in Spotify client supplies the real library rows. The first page is available immediately, with subsequent pages loaded incrementally in the background. Recent playlist contexts are included when the client actually provides them. No track requests are made for each playlist during discovery.
+- Existing playlist rows open directly; matching URIs are deduplicated and separate identical-title lists have visible identifiers. The linked Discover Weekly replaces the generic shortcut rather than creating a duplicate. Existing pins, sort and manually linked playlists stay intact.
+- A generic Discover Weekly source can still be chosen once when Spotify has not exposed the real URI or multiple matches are ambiguous. Explicitly opened recent-only playlists can be remembered locally. No invented playlist or automatic Spotify library changes.
+- Linked Discover Weekly temporarily caches up to 100 real track metadata rows in memory for 15 minutes; account switches, logout, reconnect and restart discard that transient state. Spotify remains the authority for access and playback. The initial local 0.2.1 candidate displayed a genuine linked Discover Weekly list on a real Free account; the new discovery and menu refinements are being checked in a separate combined test build. Individual unavailable playlists keep an explicit Spotify fallback. No guarantee that every playlist can be read on Free.
 
-### Access and privacy
-- The existing Spotify client remains the authority for playlist access, song availability, playback and ads. ToneBox uses the same existing read regardless of Free or Premium, introduces no new permissions, and honours denied access and Retry-After. If the provider doesn't expose the list, the page explains why rather than pretending it is empty or assembling a different list. An explicit link to the original Spotify playlist remains available.
-- The update does not enable unsupported playback or guarantee every personalized playlist can be read on Free. Actual Free/Premium account availability has not been validated; the test data is fictional.
+### Cleaner menus and Windows background tasks
+- Open on Spotify and Pin/Unpin now live in the playlist's right-click or More menu; a visible fallback remains only when track access fails.
+- Context menus use small native theme-aware icons. Menu-only Alt+P pins/unpins, Alt+O opens the official playlist link, and Alt+C copies it. Destructive actions have no accelerator.
+- Noninteractive Windows helper processes use a shared no-console launcher. Explicit links open the registered browser without a command shell. Native console probes verify the child is invisible; the original reported laptop flash was not independently traced.
 
-### Verification
-- Existing sidebar, Marketplace themes, Windows window controls, custom scripts, Discord presence and shared track links remain supported.
-- All 291 native Rust player tests and 31 JavaScript bridge/provenance checks pass, covering native sidebar/source selection, ordered metadata, bounded caching, expiration, account changes, denied access and stale responses. No real account data, audio download or playback is required for verification.
-- Windows receives the optimized per-user setup with its SHA-256 companion when published. Linux remains available from source using install-linux.sh.
-
-See the [workflow guide](personal-playlists.md) for exact steps and access limitations.
+The prior Windows titlebar fixes, marketplace themes, custom stylesheets, Discord presence and shared listening links are retained. The [playlist workflow guide](personal-playlists.md) explains the access limitations. Windows gets an optimized per-user setup with its SHA-256 companion when published; Linux remains available from source.

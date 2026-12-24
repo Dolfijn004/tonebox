@@ -1230,6 +1230,9 @@ impl TonApp {
     }
 
     fn save_settings(&self) {
+        // Offline fixtures must never touch the user's real configuration.
+        #[cfg(test)]
+        if self.offline_fixture { return; }
         let p = settings_path();
         let _ = std::fs::create_dir_all(p.parent().unwrap());
         let _ = std::fs::write(p, serde_json::to_string_pretty(&self.settings).unwrap_or_default());
