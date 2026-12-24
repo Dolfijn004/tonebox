@@ -205,11 +205,16 @@ impl TonApp {
         }
         let uri = source.unwrap();
         self.request_weekly(&uri, false);
+        let list_name = match &self.mixes.weekly {
+            WeeklyView::Ready(c, _) if !c.name.is_empty() => c.name.clone(),
+            _ => self.library.iter().chain(&self.mixes.extra).find(|c| c.uri == uri)
+                .map(|c| c.name.clone()).filter(|n| !n.is_empty()).unwrap_or_else(|| "Your linked playlist".into()),
+        };
         ui.horizontal_wrapped(|ui| {
             if ui.link("Change source").clicked() {
                 self.mixes.weekly_setup = true;
             }
-            spotify_link(ui, &uri);
+            self.playlist_more(ui, &uri, &list_name, None);
             let now = Instant::now();
             let can_refresh = match &self.mixes.weekly {
                 WeeklyView::Ready(_, at) => {
@@ -229,25 +234,22 @@ impl TonApp {
             WeeklyView::Ready(c, at) => {
                 ui.ctx()
                     .request_repaint_after(WeeklyView::TTL.saturating_sub(at.elapsed()));
-                ui.label(format!(
-                    "{} · Spotify",
-                    if c.name.is_empty() {
-                        "Your linked playlist"
-                    } else {
-                        &c.name
-                    }
-                ));
-                if c.truncated {
+                let title = ui.add(egui::Label::new(format!("{list_name} · Spotify")).sense(Sense::click()));
+                // Disentangle the immutable snapshot from popup actions on the application.
+                let truncated = c.truncated;
+                let partial = c.partial;
+                let tracks = c.tracks.clone();
+                title.context_menu(|ui| self.playlist_header_menu(ui, &uri, &list_name, None));
+                if truncated {
                     ui.label("Showing up to the first 100 items returned by Spotify.");
                 }
-                if c.partial {
+                if partial {
                     ui.label("Spotify returned only part of this track list.");
                 }
-                if c.tracks.is_empty() {
+                if tracks.is_empty() {
                     ui.label("This playlist is empty.");
                     return;
                 }
-                let tracks = c.tracks.clone();
                 egui::ScrollArea::vertical()
                     .id_salt("weekly-tracks")
                     .auto_shrink([false, false])
@@ -263,7 +265,7 @@ impl TonApp {
                     "limited"=>"Spotify has asked ToneBox to wait before refreshing.",
                     _=>"ToneBox couldn’t read this playlist right now.",
                 });
-                ui.label("You can still open the original playlist on Spotify.");
+                spotify_link(ui, &uri);
             }
             _ => {
                 ui.spinner();

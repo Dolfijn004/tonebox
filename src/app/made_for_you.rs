@@ -420,33 +420,6 @@ impl TonApp {
         }
         self.save_settings();
     }
-    pub(super) fn mix_pin(&mut self, ui: &mut Ui, uri: &str, name: &str) {
-        if self.conn != Conn::Connected
-            || self.mixes.account.is_empty()
-            || playlist_uri(uri).is_none()
-        {
-            return;
-        }
-        let c = Card {
-            uri: uri.into(),
-            kind: "playlist".into(),
-            name: name.into(),
-            ..Default::default()
-        };
-        let pinned = self.sidebar_pinned(&c);
-        if ui
-            .button(if pinned {
-                "Unpin from Your Library"
-            } else {
-                "Pin in Your Library"
-            })
-            .on_hover_text("Local pin for this account; no Spotify write.")
-            .clicked()
-            && self.toggle_sidebar_pin(&c)
-        {
-            self.save_settings();
-        }
-    }
     pub(super) fn playlist_metadata_update(&mut self, uri: &str, title: &str) {
         if self
             .settings
@@ -826,10 +799,11 @@ mod tests {
         };
         let ok = frame(&mut app);
         assert!(ok.iter().any(|s| s == "Synthetic, no media"));
-        assert!(ok.iter().any(|s| s == "Open playlist on Spotify"));
+        assert!(!ok.iter().any(|s| s == "Open playlist on Spotify"));
         app.mixes.weekly = WeeklyView::Unavailable("unavailable".into(), now);
         let denied = frame(&mut app);
         assert!(denied.iter().any(|s| s.contains("has not shared")));
+        assert!(denied.iter().any(|s| s == "Open playlist on Spotify"));
         assert!(
             !denied
                 .iter()

@@ -1,6 +1,63 @@
 use super::*;
 
 impl TonApp {
+    // The title/cover's secondary click and the keyboard/touch-friendly ellipsis are two
+    // entrances to precisely the same menu. A restricted / weekly page gets link and local
+    // pin actions only; never offer an edit that assumes writable or even readable tracks.
+    pub(super) fn playlist_header_menu(&mut self, ui: &mut Ui, uri: &str, name: &str, owner: Option<bool>) {
+        ui.set_min_width(202.);
+        let Some(canonical) = made_for_you::playlist_uri(uri) else { return };
+        let url = format!("https://open.spotify.com/playlist/{}", &canonical["spotify:playlist:".len()..]);
+        let card = Card { uri: canonical, kind: "playlist".into(), name: name.into(), ..Default::default() };
+        let pinned = self.sidebar_pinned(&card);
+        let pin_label = if pinned { "Unpin from Your Library" } else { "Pin in Your Library" };
+        if menu_action(ui, if pinned { Icon::Unpin } else { Icon::Pin }, pin_label, menu_key(egui::Key::P),
+            self.conn == Conn::Connected && !self.mixes.account.is_empty())
+            .clicked()
+        {
+            if self.toggle_sidebar_pin(&card) {
+                #[cfg(not(test))]
+                self.save_settings();
+                #[cfg(test)]
+                if !self.offline_fixture { self.save_settings(); }
+            }
+            ui.close();
+        }
+        if menu_action(ui, Icon::ExternalLink, "Open playlist on Spotify", menu_key(egui::Key::O), true).clicked() {
+            ui.ctx().open_url(egui::OpenUrl::new_tab(url.clone()));
+            ui.close();
+        }
+        if menu_action(ui, Icon::Link, "Copy link", menu_key(egui::Key::C), true).clicked() {
+            ui.ctx().copy_text(url);
+            self.notify("Link copied to clipboard");
+            ui.close();
+        }
+        if let Some(own) = owner {
+            ui.separator();
+            if menu_action(ui, Icon::Duplicate, "Make a duplicate", None, true).clicked() {
+                let (op, arg, done) = duplicate_playlist_edit(uri, name);
+                self.edit(op, arg, done, &[]);
+                ui.close();
+            }
+            if own {
+                if menu_action(ui, Icon::Edit, "Rename", None, true).clicked() {
+                    self.rename_playlist = Some((uri.into(), name.into()));
+                    ui.close();
+                }
+                if menu_action(ui, Icon::Trash, "Delete", None, true).clicked() {
+                    self.delete_playlist = Some((uri.into(), name.into()));
+                    ui.close();
+                }
+            }
+        }
+    }
+
+    pub(super) fn playlist_more(&mut self, ui: &mut Ui, uri: &str, name: &str, owner: Option<bool>) {
+        ui.menu_button(egui::RichText::new("•••").font(bold(15.)).color(self.c("subtext")), |ui| {
+            self.playlist_header_menu(ui, uri, name, owner);
+        }).response.on_hover_text("More playlist options");
+    }
+
     pub(super) fn collection_page(&mut self, ui: &mut Ui, uri: &str) {
         let text = self.c("text");
         let sub = self.c("subtext");
@@ -48,7 +105,8 @@ impl TonApp {
                         self.library.iter().find(|c| c.uri == uri).map(|c| c.name.as_str()).filter(|n|!n.is_empty()).unwrap_or("Spotify playlist")
                     } else { &data.name };
                     let name = name.to_string();
-                    ui.heading(&name);
+                    ui.add(egui::Label::new(egui::RichText::new(&name).heading()).sense(Sense::click()))
+                        .context_menu(|ui| self.playlist_header_menu(ui, uri, &name, None));
                     if !data.owner.is_empty() { ui.label(&data.owner); }
                     ui.label(match data.items_status.as_str() {
                         "limited" => "Spotify is rate-limiting requests. Try again later.",
@@ -56,7 +114,7 @@ impl TonApp {
                         _ => "The track list couldn't be loaded from Spotify.",
                     });
                     made_for_you::spotify_link(ui, uri);
-                    self.mix_pin(ui,uri,&data.name);
+                    self.playlist_more(ui, uri, &name, None);
                     if data.items_status != "unavailable" && self.conn == Conn::Connected
                         && self.mixes.can_retry_page(uri)
                         && ui.button("Retry track list").clicked() {
@@ -78,6 +136,9 @@ impl TonApp {
         egui::ScrollArea::vertical().id_salt(("page", uri)).auto_shrink([false, false]).show(ui, |ui| {
             let pad = content_pad(ui.available_width());
             let width = ui.available_width();
+            let header = ui.scope_builder(egui::UiBuilder::new().sense(
+                if uri.starts_with("spotify:playlist:") { Sense::click() } else { Sense::hover() }
+            ), |ui| {
             if self.mcloud_on() && uri.starts_with("spotify:artist:") {
                 self.mcloud_artist_header(ui, &data, base);
             } else if !self.extra_collection_header(ui,&data,liked) {
@@ -120,6 +181,10 @@ impl TonApp {
             let (meta_y,anchor)=compact.as_ref().map_or((img.bottom()-4.,Align2::LEFT_BOTTOM),|h|(hrect.top()+h.meta_y,Align2::LEFT_TOP));
             text_clip(&p, pos2(tx,meta_y), anchor, &meta.join(" • "), regular(14.0), text, tw);
 
+            }
+            }).response;
+            if uri.starts_with("spotify:playlist:") {
+                header.context_menu(|ui| self.playlist_header_menu(ui, uri, &data.name, Some(own_playlist)));
             }
             // Action bar.
             ui.add_space(12.0);
@@ -191,44 +256,7 @@ impl TonApp {
                 }
                 // A playlist's own menu: copy it, duplicate it, or rename or delete it when it is yours.
                 if uri.starts_with("spotify:playlist:") {
-                    let own = own_playlist;
-                    let mut ask_rename = false;
-                    let mut ask_delete = false;
-                    let mut ask_duplicate = false;
-                    ui.menu_button(egui::RichText::new("•••").font(bold(15.0)).color(sub), |ui| {
-                        ui.set_min_width(180.0);
-                        if ui.button("Copy link").clicked() {
-                            let id = data.ctx.rsplit(':').next().unwrap_or("");
-                            ui.ctx().copy_text(format!("https://open.spotify.com/playlist/{id}"));
-                            self.notify("Link copied to clipboard");
-                            ui.close();
-                        }
-                        if ui.button("Make a duplicate").clicked() {
-                            ask_duplicate = true;
-                            ui.close();
-                        }
-                        if own {
-                            ui.separator();
-                            if ui.button("Rename").clicked() {
-                                ask_rename = true;
-                                ui.close();
-                            }
-                            if ui.button("Delete").clicked() {
-                                ask_delete = true;
-                                ui.close();
-                            }
-                        }
-                    });
-                    if ask_rename {
-                        self.rename_playlist = Some((data.ctx.clone(), data.name.clone()));
-                    }
-                    if ask_delete {
-                        self.delete_playlist = Some((data.ctx.clone(), data.name.clone()));
-                    }
-                    if ask_duplicate {
-                        let (op, arg, done) = duplicate_playlist_edit(&data.ctx, &data.name);
-                        self.edit(op, arg, done, &[]);
-                    }
+                    self.playlist_more(ui, uri, &data.name, Some(own_playlist));
                 }
                 // Album and artist pages get their own menu: share the page, or jump from an
                 // album to the artist of its first track.
@@ -282,7 +310,6 @@ impl TonApp {
                 }
             });
             if uri.starts_with("spotify:playlist:") {
-                ui.horizontal_wrapped(|ui| { ui.add_space(pad); made_for_you::spotify_link(ui, uri); self.mix_pin(ui,uri,&data.name); });
                 if data.tracks.is_empty() { ui.horizontal(|ui| { ui.add_space(pad); ui.label("No tracks in this playlist."); }); }
             }
             ui.add_space(16.0);
@@ -970,6 +997,72 @@ mod tests {
             sent.iter().any(|c| matches!(c, Cmd::Edit { op, arg, .. } if *op == "addTo" && arg["playlist"] == "spotify:playlist:p" && arg["uris"] == json!(["spotify:track:next"]))),
             "addTo playlist command not sent: {sent:?}"
         );
+    }
+
+    #[test]
+    fn playlist_header_is_clean_and_both_menu_entry_points_act_on_the_displayed_playlist() {
+        use egui::{Event, Key, Modifiers, PointerButton, Pos2, RawInput};
+        const URI: &str = "spotify:playlist:aaaaaaaaaaaaaaaaaaaaaa";
+        const URL: &str = "https://open.spotify.com/playlist/aaaaaaaaaaaaaaaaaaaaaa";
+        for (secondary, own) in [(true, false), (false, true)] {
+            let ctx = egui::Context::default();
+            let mut app = TonApp::test_app(&ctx);
+            app.mixes.identify("synthetic-account");
+            let (tx, rx) = std::sync::mpsc::channel();
+            app.bridge.tx = tx;
+            app.library.push(Card { uri: URI.into(), kind: "playlist".into(), name: "Synthetic header".into(),
+                own, ..Default::default() });
+            let page = Collection { ctx: URI.into(), name: "Synthetic header".into(), own, ..Default::default() };
+            app.pages.insert(URI.into(), PageData::Ready(page));
+            let mut now = 0.;
+            let mut frame = |app: &mut TonApp, events: Vec<Event>| {
+                now += 0.1;
+                let output = ctx.run_ui(RawInput {
+                    time: Some(now), screen_rect: Some(Rect::from_min_size(Pos2::ZERO, vec2(1120., 800.))),
+                    // Keep input state in sync with synthetic keyboard events.
+                    modifiers: events.iter().find_map(|e| if let Event::Key {modifiers, ..}=e { Some(*modifiers) } else {None}).unwrap_or_default(),
+                    events, ..Default::default()
+                }, |ui| app.collection_page(ui, URI));
+                let mut labels = vec![];
+                for clipped in &output.shapes { collect_text_pos(&clipped.shape, &mut labels); }
+                (labels, output.platform_output.commands)
+            };
+            let pos = |labels: &[(String, Pos2)], label: &str| {
+                labels.iter().find(|(t,_)| t == label).unwrap_or_else(|| panic!("missing {label:?}: {labels:?}")).1
+            };
+            let visible = |labels: &[(String, Pos2)], label: &str| labels.iter().any(|(t,_)| t==label);
+            frame(&mut app, vec![]);
+            let (base, _) = frame(&mut app, vec![]);
+            assert!(visible(&base, "Saved"));
+            assert!(!visible(&base, "Pin in Your Library") && !visible(&base, "Open playlist on Spotify"));
+            let anchor = pos(&base, if secondary {"Synthetic header"} else {"•••"});
+            let btn = if secondary { PointerButton::Secondary } else { PointerButton::Primary };
+            let open = |app: &mut TonApp, frame: &mut dyn FnMut(&mut TonApp,Vec<Event>)->(Vec<(String, Pos2)>, Vec<egui::OutputCommand>)| {
+                frame(app, vec![Event::PointerMoved(anchor)]);
+                for pressed in [true,false] { frame(app, vec![Event::PointerButton{pos:anchor,button:btn,pressed,modifiers:Default::default()}]); }
+                frame(app, vec![]); frame(app, vec![]).0
+            };
+            let menu = open(&mut app, &mut frame);
+            for s in ["Pin in Your Library","Open playlist on Spotify","Copy link","Make a duplicate"] {
+                assert!(visible(&menu,s), "entry={secondary}, missing {s}: {menu:?}");
+            }
+            assert_eq!(visible(&menu,"Rename"),own); assert_eq!(visible(&menu,"Delete"),own);
+            let pin = pos(&menu, "Pin in Your Library");
+            frame(&mut app, vec![Event::PointerMoved(pin)]);
+            for pressed in [true,false] { frame(&mut app, vec![Event::PointerButton{pos:pin,button:PointerButton::Primary,pressed,modifiers:Default::default()}]); }
+            let card = app.library[0].clone();
+            assert!(app.sidebar_pinned(&card), "context menu pin did not apply");
+            assert!(visible(&open(&mut app,&mut frame), "Unpin from Your Library"));
+            let key = |k| Event::Key{key:k,physical_key:Some(k),pressed:true,repeat:false,modifiers:Modifiers::ALT};
+            let (_,commands)=frame(&mut app,vec![key(Key::O)]);
+            assert_eq!(commands.iter().filter(|c| matches!(c,egui::OutputCommand::OpenUrl(u) if u.url==URL)).count(), 1);
+            // The identical shortcut outside the menu must never launch a browser.
+            frame(&mut app, vec![]);
+            let (_,closed)=frame(&mut app,vec![key(Key::O)]);
+            assert!(!closed.iter().any(|c| matches!(c,egui::OutputCommand::OpenUrl(_))));
+            assert!(!rx.try_iter().any(|c| matches!(c,Cmd::Edit{..}|Cmd::Control(..)|Cmd::Play{..})),
+                "pin and external link must not edit a Spotify account or start playback");
+        }
     }
 
     #[test]
