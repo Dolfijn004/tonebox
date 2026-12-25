@@ -7,6 +7,7 @@
 - Linked Discover Weekly temporarily caches up to 100 real track metadata rows in memory for 15 minutes; account switches, logout, reconnect and restart discard that transient state. Spotify remains the authority for access and playback. The initial local 0.2.1 candidate displayed a genuine linked Discover Weekly list on a real Free account; the new discovery and menu refinements are being checked in a separate combined test build. Individual unavailable playlists keep an explicit Spotify fallback. No guarantee that every playlist can be read on Free.
 
 ### Cleaner menus and Windows background tasks
+- Fixes a startup recovery gap reported in #16: the existing Spotify bridge worker retries temporary first-page library failures and delayed account identity with bounded backoff, without a new process or pop-up. Account changes discard stale responses; denial and rate-limit responses do not trigger automatic retries.
 - Open on Spotify and Pin/Unpin now live in the playlist's right-click or More menu; a visible fallback remains only when track access fails.
 - Context menus use small native theme-aware icons. Menu-only Alt+P pins/unpins, Alt+O opens the official playlist link, and Alt+C copies it. Destructive actions have no accelerator.
 - Noninteractive Windows helper processes use a shared no-console launcher. Explicit links open the registered browser without a command shell. Native console probes verify the child is invisible; the original reported laptop flash was not independently traced.

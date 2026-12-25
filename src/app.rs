@@ -1894,7 +1894,7 @@ impl TonApp {
                         self.back.clear();
                         self.fwd.clear();
                         if known && matches!(self.route,Route::Open(_)){self.route=Route::Home;}
-                        if known {self.bridge.send(Cmd::Library);}
+                        // The bridge owns first-page recovery after identity changes.
                     }
                     if self.settings.mix_pins.migrate(&i.account,&mut self.settings.lib_pinned){self.save_settings();}
                     self.info = Some(i);

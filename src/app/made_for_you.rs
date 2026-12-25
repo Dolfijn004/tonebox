@@ -455,7 +455,7 @@ impl Mixes {
         self.views.insert(uri.into(), (Instant::now(), retry));
     }
     pub(super) fn reading(&self) -> bool {
-        self.pending || self.status.is_empty()
+        self.pending || self.status.is_empty() || self.status == "recovering"
     }
     pub(super) fn can_retry_page(&self, uri: &str) -> bool {
         self.views
@@ -673,7 +673,10 @@ impl TonApp {
         }
     }
     pub(super) fn sidebar_link_controls(&mut self, ui: &mut Ui) {
-        if self.conn != Conn::Connected || self.mixes.account.is_empty() {
+        if self.conn != Conn::Connected { return; }
+        if self.mixes.account.is_empty() {
+            ui.label("Waiting for your Spotify account.");
+            if ui.link("Refresh library").clicked() { self.bridge.send(Cmd::Refresh); }
             return;
         }
         ui.horizontal_wrapped(|ui| {
@@ -688,6 +691,7 @@ impl TonApp {
                 self.mixes.expanded = !self.mixes.expanded;
             }
             if !self.mixes.pending
+                && self.mixes.status != "recovering"
                 && self.mixes.retry.is_none_or(|t| Instant::now() >= t)
                 && ui.link("Refresh library").clicked()
             {

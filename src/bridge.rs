@@ -382,7 +382,7 @@ impl Bridge {
         let (evt_tx, rx) = channel::<Evt>();
         std::thread::Builder::new()
             .name("spotify-bridge".into())
-            .spawn(move || Worker { port, sock: None, next_id: 1, evt: evt_tx, repaint: Box::new(repaint), next_state: Instant::now(), track: String::new(), queue_due: true, last_key: String::new(), last_pos: 0.0, last_at: Instant::now(), user_js: None, user_poll: Instant::now(), user_gen: Value::Null, keep_min: false, min_check: Instant::now(), lyrics_watch: false, presence_watch: (false,false) }.run(cmd_rx))
+            .spawn(move || Worker { port, sock: None, next_id: 1, evt: evt_tx, repaint: Box::new(repaint), next_state: Instant::now(), track: String::new(), queue_due: true, last_key: String::new(), last_pos: 0.0, last_at: Instant::now(), user_js: None, user_poll: Instant::now(), user_gen: Value::Null, keep_min: false, min_check: Instant::now(), lyrics_watch: false, presence_watch: (false,false), library_recovery: LibraryRecovery::default() }.run(cmd_rx))
             .expect("bridge thread");
         Bridge { tx, rx }
     }
@@ -414,6 +414,54 @@ struct Worker {
     /// The lyrics page is open: read the position often, so a line lights up on time.
     lyrics_watch: bool,
     presence_watch: (bool,bool),
+    library_recovery: LibraryRecovery,
+}
+
+/// First-page recovery belongs to the existing bridge thread, not a process or shell.
+/// At most six automatic follow-ups per connection/account (1+2+4+8+15+30 s).
+/// The player and search stay available during this backoff. Never retry a denial or
+/// a rate limit automatically; the manual refresh still respects Spotify's Retry-After.
+const LIBRARY_RETRY_SECONDS: [u64; 6] = [1, 2, 4, 8, 15, 30];
+
+#[derive(Default)]
+struct LibraryRecovery {
+    account: String,
+    attempts: usize,
+    due: Option<Instant>,
+}
+
+impl LibraryRecovery {
+    fn observe(&mut self, account: &str) -> bool {
+        if self.account == account { return false; }
+        self.account = account.into();
+        self.reset_budget();
+        true
+    }
+
+    fn reset_budget(&mut self) {
+        self.attempts = 0;
+        self.due = None;
+    }
+
+    /// Return whether another automatic attempt was scheduled.
+    fn finish(&mut self, status: &str, now: Instant) -> bool {
+        self.due = None;
+        if !matches!(status, "failed" | "changed") {
+            if status == "ok" { self.attempts = 0; }
+            return false;
+        }
+        let Some(delay) = LIBRARY_RETRY_SECONDS.get(self.attempts) else { return false; };
+        self.attempts += 1;
+        self.due = Some(now + Duration::from_secs(*delay));
+        true
+    }
+
+    fn take_due(&mut self, now: Instant) -> bool {
+        if self.due.is_some_and(|due| now >= due) {
+            self.due = None;
+            true
+        } else { false }
+    }
 }
 
 /// How often the worker checks the engine window is still minimized (ms).
@@ -525,12 +573,79 @@ impl Worker {
         Err("helper could not be installed".into())
     }
 
+    /// Update the UI identity before emitting any library rows for that listener.
+    fn read_info(&mut self) -> Result<bool, String> {
+        let info: Info = serde_json::from_value(self.call("info()")?).map_err(|e| e.to_string())?;
+        let changed = self.library_recovery.observe(&info.account);
+        self.emit(Evt::Info(info));
+        Ok(changed)
+    }
+
+    fn first_library(&mut self) -> Result<(), String> {
+        let expected = self.library_recovery.account.clone();
+        if expected.is_empty() {
+            // No verified identity yet. Poll identity again later; never read unscoped rows.
+            self.library_recovery.finish("changed", Instant::now());
+            return Ok(());
+        }
+        self.read_library(0, &expected)
+    }
+
+    fn read_library(&mut self, offset: usize, expected: &str) -> Result<(), String> {
+        // Explicit requests from a previous listener must not reset or query the current account.
+        if expected.is_empty() || expected != self.library_recovery.account { return Ok(()); }
+        let result = self.call(&format!("library({offset},{})", js_str(expected)));
+        let failure = || LibraryPage {account:expected.into(),status:"failed".into(),..Default::default()};
+        let mut page: LibraryPage = match result {
+            Ok(v) => serde_json::from_value(v).unwrap_or_else(|_| failure()),
+            Err(e) if is_socket_error(&e) => return Err(e),
+            Err(_) => failure(),
+        };
+        // Do not hand a mismatched reply to the app (even a successful-looking one).
+        if page.account != expected {
+            page = LibraryPage {account:expected.into(),status:"changed".into(),..Default::default()};
+        }
+        if offset == 0 {
+            let status = page.status.clone();
+            let recovering = self.library_recovery.finish(&status, Instant::now());
+            if status == "ok" {
+                self.emit(Evt::Library(page.cards.clone(), page.account.clone()));
+            } else if recovering {
+                // In-line loading state; no Evt::Notice, no popup, no external process.
+                page.status = "recovering".into();
+                crate::logger::info("library: retry scheduled in background");
+            } else {
+                crate::logger::warn(&format!("library: first page {status}; manual refresh available"));
+            }
+            page.cards.clear();
+        }
+        self.emit(Evt::MixPage(offset, page));
+        Ok(())
+    }
+
+    fn recover_library(&mut self) -> Result<(), String> {
+        match self.read_info() {
+            Ok(_) => self.first_library(),
+            Err(e) if is_socket_error(&e) => Err(e),
+            Err(_) => {
+                let recovering = self.library_recovery.finish("failed", Instant::now());
+                if !recovering && !self.library_recovery.account.is_empty() {
+                    self.emit(Evt::MixPage(0, LibraryPage {
+                        account: self.library_recovery.account.clone(),
+                        status: "failed".into(), ..Default::default()
+                    }));
+                }
+                Ok(())
+            }
+        }
+    }
+
     fn handle(&mut self, c: Cmd) -> Result<(), String> {
         match c {
             Cmd::Refresh => {
-                let info: Info = serde_json::from_value(self.call("info()")?).map_err(|e| e.to_string())?;
-                self.emit(Evt::Info(info));
-                self.handle(Cmd::Library)?;
+                self.read_info()?;
+                self.library_recovery.reset_budget();
+                self.first_library()?;
             }
             Cmd::UserScript(code) => {
                 self.user_js = code;
@@ -547,8 +662,8 @@ impl Worker {
                 }
             }
             Cmd::Live => {
-                let info: Info = serde_json::from_value(self.call("info()")?).map_err(|e| e.to_string())?;
-                self.emit(Evt::Info(info));
+                // An identity becoming available after the initial startup window still loads.
+                if self.read_info()? { self.first_library()?; }
             }
             Cmd::UserAction(id, arg) => {
                 self.eval(&crate::custom::action_expr(&id, &arg))?;
@@ -571,19 +686,15 @@ impl Worker {
                 // Ask now: the line that is lit should be right from the first frame.
                 self.next_state = Instant::now();
             }
-            Cmd::Library | Cmd::MixPage(_, _) => {
-                let (offset, expected) = match &c { Cmd::MixPage(n,a) => (*n,a.as_str()), _ => (0,"") };
-                let result = self.call(&format!("library({offset},{})", js_str(expected)));
-                let mut page: LibraryPage = match result {
-                    Ok(v) => serde_json::from_value(v).map_err(|e| e.to_string())?,
-                    Err(e) if is_socket_error(&e) => return Err(e),
-                    Err(_) => LibraryPage {account:expected.into(),status:"failed".into(),..Default::default()},
-                };
-                if offset == 0 && page.status == "ok" {
-                    self.emit(Evt::Library(page.cards.clone(), page.account.clone()));
+            Cmd::Library => {
+                self.library_recovery.reset_budget();
+                self.first_library()?;
+            }
+            Cmd::MixPage(offset, expected) => {
+                if offset == 0 && !expected.is_empty() && expected == self.library_recovery.account {
+                    self.library_recovery.reset_budget();
                 }
-                if offset == 0 {page.cards.clear();}
-                self.emit(Evt::MixPage(offset, page));
+                self.read_library(offset, &expected)?;
             }
             Cmd::MixHistory { account, ticket } => {
                 let result = self.call(&format!("historyPlaylists({})", js_str(&account)));
@@ -845,6 +956,7 @@ impl Worker {
                     Ok(()) => {
                         last_conn = Some(Conn::Connected);
                         self.emit(Evt::Conn(Conn::Connected));
+                        self.library_recovery = LibraryRecovery::default();
                         need_refresh = true;
                         // A fresh page starts its player from scratch: its first throws are not a
                         // broken engine.
@@ -935,6 +1047,11 @@ impl Worker {
                     }
                 }
             }
+            // Independent from player readiness: one bounded first-page recovery when due.
+            // No sleep loop, commands and state polls continue between attempts.
+            if result.is_ok() && !need_refresh && self.library_recovery.take_due(Instant::now()) {
+                result = self.recover_library();
+            }
             if result.is_ok() && !need_refresh && (self.queue_due || last_queue.elapsed() >= Duration::from_millis(QUEUE_POLL_MS)) {
                 last_queue = Instant::now();
                 self.queue_due = false;
@@ -952,7 +1069,9 @@ impl Worker {
             }
             if result.is_ok() {
                 // Sleep until the next read is due or a command arrives.
-                let until = self.next_state.saturating_duration_since(Instant::now()).clamp(Duration::from_millis(20), Duration::from_millis(1000));
+                let now = Instant::now();
+                let until = self.next_state.min(self.library_recovery.due.unwrap_or(self.next_state))
+                    .saturating_duration_since(now).clamp(Duration::from_millis(20), Duration::from_millis(1000));
                 match rx.recv_timeout(if need_refresh { Duration::from_millis(20) } else { until }) {
                     Ok(c) if need_refresh => keep(&mut pending, c),
                     Ok(c) => result = self.handle(c),
@@ -1077,6 +1196,201 @@ pub fn port_from_flags(flags: &[String]) -> u16 {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+
+    #[test]
+    fn library_recovery_backoff_is_bounded_and_only_for_transient_failures() {
+        let now = Instant::now();
+        for status in ["unavailable", "limited", "ok"] {
+            let mut r = LibraryRecovery::default();
+            r.observe("listener");
+            assert!(r.finish("failed", now));
+            assert!(!r.finish(status, now));
+            assert!(!r.take_due(now + Duration::from_secs(999)));
+        }
+        let mut r = LibraryRecovery::default();
+        for delay in LIBRARY_RETRY_SECONDS {
+            assert!(r.finish("failed", now));
+            assert!(!r.take_due(now + Duration::from_secs(delay) - Duration::from_millis(1)));
+            assert!(r.take_due(now + Duration::from_secs(delay)));
+            assert!(!r.take_due(now + Duration::from_secs(delay)));
+        }
+        assert!(!r.finish("changed", now));
+        assert!(r.observe("new-account"));
+        assert!(r.finish("changed", now));
+        assert_eq!(r.attempts, 1);
+    }
+
+    /// The actual bridge command and event path against a synthetic loopback CDP socket.
+    /// No Spotify process, network service, protected music, credentials, or GUI is involved.
+    fn library_worker_fixture(replies: Vec<(&'static str, Value)>) -> (Worker, Receiver<Evt>, std::thread::JoinHandle<Vec<String>>) {
+        use std::net::TcpListener;
+        let listener = TcpListener::bind(("127.0.0.1", 0)).unwrap();
+        let addr = listener.local_addr().unwrap();
+        let server = std::thread::spawn(move || {
+            let (stream, _) = listener.accept().unwrap();
+            stream.set_read_timeout(Some(Duration::from_secs(5))).unwrap();
+            let mut socket = tungstenite::accept(stream).unwrap();
+            let mut calls = Vec::new();
+            for (method, reply) in replies {
+                let message = socket.read().unwrap();
+                let req: Value = serde_json::from_str(message.to_text().unwrap()).unwrap();
+                let expression = req["params"]["expression"].as_str().unwrap();
+                assert!(expression.contains(method), "expected {method}, got {expression}");
+                calls.push(method.to_string());
+                socket.send(Message::Text(json!({
+                    "id":req["id"], "result":{"result":{"value":json!({"ok":reply}).to_string()}}
+                }).to_string().into())).unwrap();
+            }
+            calls
+        });
+        let stream = TcpStream::connect(addr).unwrap();
+        stream.set_read_timeout(Some(Duration::from_secs(5))).unwrap();
+        let (socket, _) = tungstenite::client(format!("ws://{addr}/"), stream).unwrap();
+        let (evt, rx) = channel();
+        let worker = Worker {
+            port:addr.port(), sock:Some(socket), next_id:1, evt, repaint:Box::new(||{}),
+            next_state:Instant::now(), track:String::new(), queue_due:true, last_key:String::new(),
+            last_pos:0., last_at:Instant::now(), user_js:None, user_poll:Instant::now(),
+            user_gen:Value::Null, keep_min:false, min_check:Instant::now(), lyrics_watch:false,
+            presence_watch:(false,false), library_recovery:LibraryRecovery::default(),
+        };
+        (worker, rx, server)
+    }
+
+    fn library_fixture_page(account: &str, status: &str) -> Value {
+        json!({"account":account, "cards": if status=="ok" {json!([{"type":"playlist","uri":"spotify:playlist:0000000000000000000001","name":"Fixture"}])}else{json!([])},
+            "spotify":[], "personalized":[], "next":null,"status":status,"retry":if status=="limited"{120}else{0}})
+    }
+
+    #[test]
+    fn issue16_actual_bridge_recovers_first_page_without_notice_or_extra_process() {
+        let (mut w, rx, server) = library_worker_fixture(vec![
+            ("info()", json!({"account":"a"})),
+            ("library(0,\"a\")", library_fixture_page("a","failed")),
+            ("info()", json!({"account":"a"})),
+            ("library(0,\"a\")", library_fixture_page("a","ok")),
+        ]);
+        w.handle(Cmd::Refresh).unwrap();
+        let first:Vec<_> = rx.try_iter().collect();
+        assert!(matches!(&first[..], [Evt::Info(_), Evt::MixPage(0,p)] if p.status=="recovering"));
+        assert!(w.library_recovery.take_due(Instant::now()+Duration::from_secs(2)));
+        w.recover_library().unwrap();
+        let next:Vec<_> = rx.try_iter().collect();
+        assert!(matches!(&next[..], [Evt::Info(_), Evt::Library(rows,a), Evt::MixPage(0,p)] if a=="a" && rows.len()==1 && p.status=="ok"));
+        assert!(w.library_recovery.due.is_none());
+        assert_eq!(server.join().unwrap().len(),4);
+    }
+
+    #[test]
+    fn issue16_delayed_identity_loads_without_restart_or_unscoped_read() {
+        let (mut w, rx, server) = library_worker_fixture(vec![
+            ("info()", json!({"account":""})),
+            ("info()", json!({"account":"a"})),
+            ("library(0,\"a\")", library_fixture_page("a","ok")),
+        ]);
+        w.handle(Cmd::Refresh).unwrap();
+        assert!(matches!(&rx.try_iter().collect::<Vec<_>>()[..], [Evt::Info(i)] if i.account.is_empty()));
+        assert!(w.library_recovery.take_due(Instant::now()+Duration::from_secs(2)));
+        w.recover_library().unwrap();
+        assert!(matches!(&rx.try_iter().collect::<Vec<_>>()[..], [Evt::Info(i),Evt::Library(rows,a),Evt::MixPage(0,p)] if i.account=="a" && a=="a" && rows.len()==1 && p.status=="ok"));
+        assert_eq!(server.join().unwrap().len(),3);
+    }
+
+    #[test]
+    fn issue16_rejects_stale_response_and_identity_change_reloads_known_account() {
+        let (mut w, rx, server) = library_worker_fixture(vec![
+            ("info()", json!({"account":"a"})),
+            ("library(0,\"a\")", library_fixture_page("b","ok")),
+            ("info()", json!({"account":"b"})),
+            ("library(0,\"b\")", library_fixture_page("b","ok")),
+        ]);
+        w.handle(Cmd::Refresh).unwrap();
+        assert!(matches!(&rx.try_iter().collect::<Vec<_>>()[..], [Evt::Info(_),Evt::MixPage(0,p)] if p.account=="a" && p.status=="recovering" && p.cards.is_empty()));
+        w.handle(Cmd::Live).unwrap();
+        assert!(matches!(&rx.try_iter().collect::<Vec<_>>()[..], [Evt::Info(i),Evt::Library(rows,a),Evt::MixPage(0,p)] if i.account=="b" && a=="b" && rows.len()==1 && p.status=="ok"));
+        assert!(!w.library_recovery.take_due(Instant::now()+Duration::from_secs(999)));
+        assert_eq!(server.join().unwrap().len(),4);
+    }
+
+    #[test]
+    fn issue16_denials_and_ratelimits_are_terminal_without_popups() {
+        for status in ["unavailable","limited"] {
+            let (mut w, rx, server) = library_worker_fixture(vec![
+                ("info()",json!({"account":"a"})),
+                ("library(0,\"a\")",library_fixture_page("a",status)),
+                ("info()",json!({"account":"a"})),
+            ]);
+            w.handle(Cmd::Refresh).unwrap();
+            assert!(matches!(&rx.try_iter().collect::<Vec<_>>()[..],[Evt::Info(_),Evt::MixPage(0,p)] if p.status==status));
+            assert!(!w.library_recovery.take_due(Instant::now()+Duration::from_secs(999)));
+            w.handle(Cmd::Live).unwrap();
+            assert!(matches!(&rx.try_iter().collect::<Vec<_>>()[..],[Evt::Info(_)]));
+            assert_eq!(server.join().unwrap().len(),3);
+        }
+    }
+
+    #[test]
+    fn issue16_malformed_first_page_is_a_recoverable_library_error_not_player_failure() {
+        let (mut w, rx, server) = library_worker_fixture(vec![
+            ("info()",json!({"account":"a"})), ("library(0,\"a\")", json!({"bad":"shape"})),
+            ("info()",json!({"account":"a"})), ("library(0,\"a\")",library_fixture_page("a","ok")),
+        ]);
+        w.handle(Cmd::Refresh).unwrap();
+        assert!(matches!(&rx.try_iter().collect::<Vec<_>>()[..],[Evt::Info(_),Evt::MixPage(0,p)] if p.status=="recovering"));
+        w.recover_library().unwrap();
+        assert!(matches!(&rx.try_iter().collect::<Vec<_>>()[..],[Evt::Info(_),Evt::Library(rows,_),Evt::MixPage(0,p)] if rows.len()==1 && p.status=="ok"));
+        assert_eq!(server.join().unwrap().len(),4);
+    }
+
+
+    #[test]
+    fn issue16_worker_loop_recovers_while_player_and_search_stay_responsive() {
+        let state = serde_json::to_value(PlayerState::default()).unwrap();
+        let (w, events, server) = library_worker_fixture(vec![
+            ("info()",json!({"account":"a"})),
+            ("library(0,\"a\")",library_fixture_page("a","failed")),
+            ("state()",state),
+            ("queue()",json!([])),
+            ("search(",json!({"tracks":[],"cards":[]})),
+            ("info()",json!({"account":"a"})),
+            ("library(0,\"a\")",library_fixture_page("a","ok")),
+        ]);
+        let (commands, rx) = channel();
+        let worker = std::thread::spawn(move || w.run(rx));
+        let start = Instant::now();
+        let mut saw_state = false;
+        let mut saw_search = false;
+        let mut saw_loading = false;
+        let mut requested_search = false;
+        loop {
+            let evt = events.recv_timeout(Duration::from_secs(5)).expect("worker progress");
+            match evt {
+                Evt::State(_) => {
+                    saw_state = true;
+                    if !requested_search {
+                        commands.send(Cmd::Search("fixture".into())).unwrap();
+                        requested_search = true;
+                    }
+                }
+                Evt::Search(_, Ok(_)) => saw_search = true,
+                Evt::MixPage(0,p) if p.status=="recovering" => saw_loading = true,
+                Evt::Library(rows,a) => {
+                    assert!(saw_loading && saw_state && saw_search);
+                    assert_eq!(a,"a");
+                    assert_eq!(rows.len(),1);
+                    assert!(start.elapsed() >= Duration::from_secs(1));
+                    break;
+                }
+                Evt::Notice(n) => panic!("unexpected popup notice: {n}"),
+                _ => {}
+            }
+            assert!(start.elapsed() < Duration::from_secs(8));
+        }
+        drop(commands);
+        worker.join().unwrap();
+        assert_eq!(server.join().unwrap().len(),7);
+    }
 
     #[test]
     fn the_bundled_helper_version_matches_the_rust_const() {
