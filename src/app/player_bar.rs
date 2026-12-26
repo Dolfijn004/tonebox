@@ -884,6 +884,23 @@ mod tests {
             .find(|c| c.uri == "spotify:playlist:alpha")
             .expect("Alpha card")
             .img = art.into();
+        // Spotify gives many playlists a collage of four covers joined by `|`.
+        let mosaic: Vec<String> = (0..4).map(|i| format!("fixture://mosaic-{i}")).collect();
+        let mosaic_ids: Vec<egui::TextureId> = mosaic
+            .iter()
+            .map(|part| {
+                app.images.fixture_cover(&ctx, part);
+                app.images.get(part).expect("mosaic cover").0
+            })
+            .collect();
+        app.library.push(Card {
+            kind: "playlist".into(),
+            uri: "spotify:playlist:gamma".into(),
+            name: "Gamma".into(),
+            img: mosaic.join("|"),
+            edit: true,
+            ..Default::default()
+        });
         let mut h = BarHarness::new(ctx.clone(), app);
         let _cmd_rx = bridge_channels(&mut h.app);
         h.frame(vec![]);
@@ -895,9 +912,14 @@ mod tests {
         let mut hits = HashMap::new();
         hits.insert("spotify:playlist:alpha".to_string(), crate::bridge::PlaylistHit::default());
         hits.insert("spotify:playlist:beta".to_string(), crate::bridge::PlaylistHit::default());
+        hits.insert("spotify:playlist:gamma".to_string(), crate::bridge::PlaylistHit::default());
         h.app.apply_playlist_membership(
             "spotify:track:pressure".into(),
-            vec!["spotify:playlist:alpha".into(), "spotify:playlist:beta".into()],
+            vec![
+                "spotify:playlist:alpha".into(),
+                "spotify:playlist:beta".into(),
+                "spotify:playlist:gamma".into(),
+            ],
             Ok(hits),
         );
         // Two frames let the popup settle on its new height before the pictures are painted.
@@ -925,6 +947,21 @@ mod tests {
             pics.iter().any(|r| r.brush.is_none()),
             "Beta has no cover and needs the neutral fallback picture"
         );
+        let cells: Vec<_> = rects
+            .iter()
+            .filter(|r| {
+                (r.rect.width() - 10.0).abs() < 0.6 && (r.rect.height() - 10.0).abs() < 0.6
+            })
+            .collect();
+        assert_eq!(cells.len(), 4, "Gamma's collage needs four cover pieces: {cells:?}");
+        let drawn: Vec<egui::TextureId> = cells
+            .iter()
+            .filter_map(|r| r.brush.as_ref().map(|b| b.fill_texture_id))
+            .collect();
+        assert_eq!(drawn.len(), 4, "every collage piece must show its picture");
+        for id in &mosaic_ids {
+            assert!(drawn.contains(id), "a collage piece was not drawn");
+        }
     }
 
     #[test]

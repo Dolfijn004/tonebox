@@ -214,11 +214,44 @@ pub fn menu_action(ui: &mut Ui, icon: Icon, label: &str, shortcut: Option<egui::
     MenuActivation { response, by_key }
 }
 
+/// The cover pieces of a menu row: one picture, or four for Spotify's 2x2 playlist collage.
+/// Playlist covers arrive as URLs joined by `|` in that case, as in the page covers.
+#[derive(Clone, Default)]
+pub struct MenuCover {
+    parts: Vec<Option<egui::TextureId>>,
+}
+
+impl MenuCover {
+    /// Split the cover address and ask the image loader for each piece. A piece that is still
+    /// loading stays empty until its texture is ready.
+    pub fn load(images: &mut Images, url: &str) -> Self {
+        let urls: Vec<&str> = url.split('|').filter(|s| !s.is_empty()).collect();
+        if urls.len() >= 4 {
+            let parts = urls.iter().take(4).map(|u| images.get(u).map(|(t, _)| t)).collect();
+            MenuCover { parts }
+        } else if let Some(u) = urls.first() {
+            MenuCover { parts: vec![images.get(u).map(|(t, _)| t)] }
+        } else {
+            MenuCover::default()
+        }
+    }
+}
+
+fn menu_cover_shape(
+    tex: egui::TextureId,
+    rect: Rect,
+    r: egui::CornerRadius,
+    tint: Color32,
+) -> egui::Shape {
+    let uv = Rect::from_min_max(pos2(0.0, 0.0), pos2(1.0, 1.0));
+    egui::Shape::Rect(egui::epaint::RectShape::filled(rect, r, tint).with_texture(tex, uv))
+}
+
 /// A menu row for a playlist: a small square picture before the name, and an optional status icon
-/// on the right. `thumb` is the loaded cover; without one a neutral picture stands in.
+/// on the right. The picture shows the loaded cover; without one a neutral picture stands in.
 pub fn menu_picture_action(
     ui: &mut Ui,
-    thumb: Option<egui::TextureId>,
+    cover: MenuCover,
     status: Option<Icon>,
     label: &str,
     enabled: bool,
@@ -227,27 +260,35 @@ pub fn menu_picture_action(
     let picture = egui::Atom::paint(Vec2::splat(20.0), move |ui, a| {
         let p = ui.painter();
         let rect = a.rect;
-        match thumb {
-            Some(tex) => {
-                let uv = Rect::from_min_max(pos2(0.0, 0.0), pos2(1.0, 1.0));
-                let tint = if ui.is_enabled() {
-                    Color32::WHITE
-                } else {
-                    Color32::from_white_alpha(110)
-                };
-                let pic = egui::epaint::RectShape::filled(rect, egui::CornerRadius::same(4), tint)
-                    .with_texture(tex, uv);
-                p.add(egui::Shape::Rect(pic));
+        let tint = if ui.is_enabled() {
+            Color32::WHITE
+        } else {
+            Color32::from_white_alpha(110)
+        };
+        if cover.parts.len() == 4 && cover.parts.iter().any(Option::is_some) {
+            let size = rect.size() / 2.0;
+            for (i, part) in cover.parts.iter().enumerate() {
+                let cell =
+                    Rect::from_min_size(rect.min + vec2((i % 2) as f32, (i / 2) as f32) * size, size);
+                match part {
+                    Some(tex) => {
+                        p.add(menu_cover_shape(*tex, cell, corner_for(i, 4.0), tint));
+                    }
+                    None => {
+                        p.rect_filled(cell, corner_for(i, 4.0), with_alpha(a.fallback_text_color, 0.16));
+                    }
+                }
             }
-            None => {
-                p.rect_filled(rect, 4.0, with_alpha(a.fallback_text_color, 0.16));
-                icons::paint(
-                    p,
-                    rect.shrink(4.0),
-                    Icon::Library,
-                    with_alpha(a.fallback_text_color, 0.85),
-                );
-            }
+        } else if let Some(tex) = cover.parts.first().copied().flatten() {
+            p.add(menu_cover_shape(tex, rect, egui::CornerRadius::same(4), tint));
+        } else {
+            p.rect_filled(rect, 4.0, with_alpha(a.fallback_text_color, 0.16));
+            icons::paint(
+                p,
+                rect.shrink(4.0),
+                Icon::Library,
+                with_alpha(a.fallback_text_color, 0.85),
+            );
         }
     });
     let mut button = egui::Button::new((picture, label))

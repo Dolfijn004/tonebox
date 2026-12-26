@@ -1788,15 +1788,12 @@ impl TonApp {
                         let no_uid = present && hit.is_some_and(|h| h.uid.is_empty());
                         let status = if pending { Some(Icon::Clock) } else if present { Some(Icon::Check) } else { None };
                         let enabled = !pending && !error && !no_uid;
-                        // The cover comes from the library card; it loads in the background and the
-                        // picture keeps a neutral mark until it arrives or when there is none.
-                        let thumb = if pl.img.is_empty() {
-                            None
-                        } else {
-                            self.images.get(&pl.img).map(|(tex, _)| tex)
-                        };
+                        // The cover comes from the library card, as one image or a 2x2 collage. It
+                        // loads in the background and keeps a neutral mark until it arrives or
+                        // when there is none.
+                        let cover = MenuCover::load(&mut self.images, &pl.img);
                         let activation =
-                            menu_picture_action(ui, thumb, status, &pl.name, enabled);
+                            menu_picture_action(ui, cover, status, &pl.name, enabled);
                         let tip = if error {
                             "Spotify did not answer for this playlist".to_string()
                         } else if pending {
