@@ -1786,9 +1786,17 @@ impl TonApp {
                         let pending = hit.is_some_and(|h| h.pending);
                         let error = hit.is_some_and(|h| h.error);
                         let no_uid = present && hit.is_some_and(|h| h.uid.is_empty());
-                        let icon = if pending { Icon::Clock } else if present { Icon::Check } else { Icon::Library };
+                        let status = if pending { Some(Icon::Clock) } else if present { Some(Icon::Check) } else { None };
                         let enabled = !pending && !error && !no_uid;
-                        let activation = menu_action(ui, icon, &pl.name, None, enabled);
+                        // The cover comes from the library card; it loads in the background and the
+                        // picture keeps a neutral mark until it arrives or when there is none.
+                        let thumb = if pl.img.is_empty() {
+                            None
+                        } else {
+                            self.images.get(&pl.img).map(|(tex, _)| tex)
+                        };
+                        let activation =
+                            menu_picture_action(ui, thumb, status, &pl.name, enabled);
                         let tip = if error {
                             "Spotify did not answer for this playlist".to_string()
                         } else if pending {

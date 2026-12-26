@@ -214,6 +214,53 @@ pub fn menu_action(ui: &mut Ui, icon: Icon, label: &str, shortcut: Option<egui::
     MenuActivation { response, by_key }
 }
 
+/// A menu row for a playlist: a small square picture before the name, and an optional status icon
+/// on the right. `thumb` is the loaded cover; without one a neutral picture stands in.
+pub fn menu_picture_action(
+    ui: &mut Ui,
+    thumb: Option<egui::TextureId>,
+    status: Option<Icon>,
+    label: &str,
+    enabled: bool,
+) -> MenuActivation {
+    let width = (ui.ctx().content_rect().width() - 24.0).clamp(72.0, 216.0);
+    let picture = egui::Atom::paint(Vec2::splat(20.0), move |ui, a| {
+        let p = ui.painter();
+        let rect = a.rect;
+        match thumb {
+            Some(tex) => {
+                let uv = Rect::from_min_max(pos2(0.0, 0.0), pos2(1.0, 1.0));
+                let tint = if ui.is_enabled() {
+                    Color32::WHITE
+                } else {
+                    Color32::from_white_alpha(110)
+                };
+                let pic = egui::epaint::RectShape::filled(rect, egui::CornerRadius::same(4), tint)
+                    .with_texture(tex, uv);
+                p.add(egui::Shape::Rect(pic));
+            }
+            None => {
+                p.rect_filled(rect, 4.0, with_alpha(a.fallback_text_color, 0.16));
+                icons::paint(
+                    p,
+                    rect.shrink(4.0),
+                    Icon::Library,
+                    with_alpha(a.fallback_text_color, 0.85),
+                );
+            }
+        }
+    });
+    let mut button = egui::Button::new((picture, label))
+        .min_size(vec2(width, 26.0))
+        .gap(7.0)
+        .truncate();
+    if let Some(icon) = status {
+        button = button.right_text(menu_glyph(icon));
+    }
+    let response = ui.add_enabled(enabled, button);
+    MenuActivation { response, by_key: false }
+}
+
 /// A round icon button. `size` is the hit area; the icon is drawn at `icon_frac` of it.
 pub fn icon_button(ui: &mut Ui, icon: Icon, size: f32, icon_frac: f32, color: Color32, hover: Color32, enabled: bool) -> Response {
     let (rect, resp) = ui.allocate_exact_size(Vec2::splat(size), if enabled { Sense::click() } else { Sense::hover() });

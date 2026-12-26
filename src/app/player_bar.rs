@@ -123,6 +123,8 @@ impl TonApp {
                 let resp = resp.on_hover_text(if st.heart { "Liked · choose playlists" } else { "Save to Liked Songs" });
                 if resp.clicked() && !st.heart {
                     self.control("heart", json!(null));
+                    // The same confirmation the playlist menu and the other save actions show.
+                    self.notify("Added to Liked Songs");
                 }
                 // Once the song is in Liked Songs the check opens the playlist menu instead of
                 // taking it straight out. The menu closes with the pointer outside, so several
@@ -787,6 +789,11 @@ mod tests {
         let out = h.click(p);
         let sent: Vec<_> = cmd_rx.try_iter().collect();
         assert!(sent.iter().any(|c| matches!(c, Cmd::Control("heart", v) if v.is_null())), "heart not sent: {sent:?}");
+        assert_eq!(
+            h.app.notice.as_ref().map(|(s, _)| s.as_str()),
+            Some("Added to Liked Songs"),
+            "the plus must show the same toast as the menu actions"
+        );
         assert!(h.app.playlist_check.is_none(), "the plus must not open the playlist menu");
         assert!(!h.labels(&out).iter().any(|l| l == "New playlist"), "the plus must not open a menu");
     }
@@ -851,6 +858,73 @@ mod tests {
             assert_eq!(hit.present, checked, "{name} membership did not update");
             assert!(hit.pending, "{name} row should wait for its fresh answer");
         }
+    }
+
+    fn collect_rects(shape: &egui::Shape, out: &mut Vec<egui::epaint::RectShape>) {
+        match shape {
+            egui::Shape::Rect(r) => out.push(r.clone()),
+            egui::Shape::Vec(v) => {
+                for s in v {
+                    collect_rects(s, out);
+                }
+            }
+            _ => {}
+        }
+    }
+
+    #[test]
+    fn playlist_rows_show_the_cover_and_a_neutral_picture_without_one() {
+        let ctx = egui::Context::default();
+        let mut app = liked_bar_app(&ctx, true);
+        let art = "fixture://local-art";
+        app.images.fixture_cover(&ctx, art);
+        let art_id = app.images.get(art).expect("fixture cover").0;
+        app.library
+            .iter_mut()
+            .find(|c| c.uri == "spotify:playlist:alpha")
+            .expect("Alpha card")
+            .img = art.into();
+        let mut h = BarHarness::new(ctx.clone(), app);
+        let _cmd_rx = bridge_channels(&mut h.app);
+        h.frame(vec![]);
+        let heart = h.heart();
+        for _ in 0..4 {
+            h.frame(vec![egui::Event::PointerMoved(heart)]);
+        }
+        h.click(heart);
+        let mut hits = HashMap::new();
+        hits.insert("spotify:playlist:alpha".to_string(), crate::bridge::PlaylistHit::default());
+        hits.insert("spotify:playlist:beta".to_string(), crate::bridge::PlaylistHit::default());
+        h.app.apply_playlist_membership(
+            "spotify:track:pressure".into(),
+            vec!["spotify:playlist:alpha".into(), "spotify:playlist:beta".into()],
+            Ok(hits),
+        );
+        // Two frames let the popup settle on its new height before the pictures are painted.
+        h.frame(vec![egui::Event::PointerMoved(heart)]);
+        let out = h.frame(vec![egui::Event::PointerMoved(heart)]);
+        let mut rects = Vec::new();
+        for clipped in &out.shapes {
+            collect_rects(&clipped.shape, &mut rects);
+        }
+        let pics: Vec<_> = rects
+            .iter()
+            .filter(|r| {
+                (r.rect.width() - 20.0).abs() < 0.6
+                    && (r.rect.height() - 20.0).abs() < 0.6
+                    && r.corner_radius == egui::CornerRadius::same(4)
+            })
+            .collect();
+        assert_eq!(pics.len(), 2, "each of the two playlists needs a picture: {pics:?}");
+        assert_eq!(
+            pics.iter().filter(|r| r.brush.as_ref().is_some_and(|b| b.fill_texture_id == art_id)).count(),
+            1,
+            "Alpha's cover was not drawn"
+        );
+        assert!(
+            pics.iter().any(|r| r.brush.is_none()),
+            "Beta has no cover and needs the neutral fallback picture"
+        );
     }
 
     #[test]
