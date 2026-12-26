@@ -802,6 +802,8 @@ impl Worker {
                         if op == "libAdd" || op == "libRemove" {
                             self.emit(Evt::LibraryEditFailed(op == "libAdd", arg.as_str().unwrap_or("").to_string()));
                             self.emit(Evt::Notice(format!("Spotify refused: {e}. Your Library is unchanged.")));
+                        } else if op == "uploadPlaylistImage" {
+                            self.emit(Evt::Notice(format!("Couldn't change the playlist image: {e}")));
                         } else {
                             self.emit(Evt::Notice(format!("Spotify refused: {e}")));
                         }

@@ -160,6 +160,15 @@ window.__tonebox = (() => {
     if ([401, 403, 404].includes(status)) return "unavailable";
     return "failed";
   };
+  const imageFailure = (e, action) => {
+    const status = Number(e?.status || e?.statusCode || e?.response?.status);
+    if (status === 429) return "Spotify is rate-limiting changes; try again later";
+    if (status === 401 || status === 403) return "Spotify did not allow this change";
+    if (status === 400 || status === 413) return "Spotify refused the image; choose a smaller JPEG or PNG";
+    if (status === 404) return "Spotify could not find this playlist";
+    const message = String(e?.message || e || "").trim();
+    return message ? `Spotify ${action} failed: ${message}` : `Spotify ${action} failed`;
+  };
   const retrySeconds = e => {
     const h = e?.response?.headers || e?.headers;
     const raw = h?.get?.("Retry-After") || h?.["retry-after"] || e?.retryAfter;
@@ -704,6 +713,49 @@ window.__tonebox = (() => {
           if (!name) throw new Error("A playlist needs a name");
           await Spicetify.Platform.PlaylistAPI.updateDetails(arg.uri, { name });
           return "renamed";
+        }
+        // Replace the cover of one of the person's own playlists through Spotify's own image
+        // service and the same updateDetails call its edit dialog uses.
+        case "uploadPlaylistImage": {
+          const uri = String(arg?.uri || "");
+          if (!uri.startsWith("spotify:playlist:")) throw new Error("that is not a playlist");
+          const who = account();
+          if (!who) throw new Error("Spotify is not ready; try again");
+          const api = Spicetify.Platform.PlaylistAPI;
+          if (!api || typeof api.getMetadata !== "function" || typeof api.uploadImage !== "function" || typeof api.updateDetails !== "function") {
+            throw new Error("this Spotify version cannot change playlist images");
+          }
+          const b64 = typeof arg?.image === "string" ? arg.image : "";
+          if (!b64 || b64.length > 400000 || !/^[A-Za-z0-9+/]+={0,2}$/.test(b64)) {
+            throw new Error("the image data is not valid");
+          }
+          let bytes;
+          try { bytes = Uint8Array.from(atob(b64), c => c.charCodeAt(0)); } catch (_) { throw new Error("the image data is not valid"); }
+          if (!bytes.length) throw new Error("the image is empty");
+          let meta;
+          try {
+            meta = await api.getMetadata(uri);
+          } catch (e) {
+            throw new Error(imageFailure(e, "playlist lookup"));
+          }
+          if (!meta) throw new Error("Spotify could not find this playlist");
+          const own = !!(meta.isOwnedBySelf || (meta.owner?.username && meta.owner.username === who));
+          if (!own || meta.canEditMetadata === false) {
+            throw new Error("you can only change the image of a playlist you own");
+          }
+          let token;
+          try {
+            token = await api.uploadImage(new Blob([bytes], { type: "image/jpeg" }));
+          } catch (e) {
+            throw new Error(imageFailure(e, "image upload"));
+          }
+          if (!token) throw new Error("Spotify did not accept the image");
+          try {
+            await api.updateDetails(uri, { imageUploadToken: token });
+          } catch (e) {
+            throw new Error(imageFailure(e, "playlist image change"));
+          }
+          return "updated";
         }
         case "deletePlaylist": {
           await Spicetify.Platform.RootlistAPI.remove([{ uri: arg }]);
