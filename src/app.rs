@@ -757,8 +757,6 @@ pub struct TonApp {
     ext_checked: Instant,
     /// When Spotify's live list (the extensions and custom apps its page runs) was last read.
     live_at: Instant,
-    /// A playlist rename the person asked for: (uri, the name it has now).
-    rename_playlist: Option<(String, String)>,
     /// The Edit details dialog for an own playlist, with the draft fields.
     edit_details: Option<EditDetailsDraft>,
     /// Sidebar Edit details waits for fresh metadata before opening the dialog.
@@ -983,7 +981,6 @@ impl TonApp {
             ext_stamp,
             ext_checked: Instant::now(),
             live_at: Instant::now(),
-            rename_playlist: None,
             edit_details: None,
             pending_edit_details: None,
             delete_playlist: None,
@@ -3501,8 +3498,8 @@ impl TonApp {
                     ui.close();
                 }
                 if c.own {
-                    if menu_action(ui, Icon::Edit, "Rename", None, true).clicked() {
-                        self.rename_playlist = Some((c.uri.clone(), c.name.clone()));
+                    if c.editable && menu_action(ui, Icon::Edit, "Edit details", None, true).clicked() {
+                        self.open_edit_details_from_card(&c.uri, c);
                         ui.close();
                     }
                     if menu_action(ui, Icon::Trash, "Delete", None, true).clicked() {
@@ -4774,7 +4771,6 @@ impl TonApp {
             ext_stamp: None,
             ext_checked: Instant::now(),
             live_at: Instant::now(),
-            rename_playlist: None,
             edit_details: None,
             pending_edit_details: None,
             delete_playlist: None,
