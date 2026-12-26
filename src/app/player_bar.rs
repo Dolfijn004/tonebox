@@ -120,8 +120,29 @@ impl TonApp {
                     p.circle_stroke(hr.center(), 8.0, Stroke::new(1.5, col));
                     icons::paint(&p, Rect::from_center_size(hr.center(), Vec2::splat(9.0)), Icon::Plus, col);
                 }
-                if resp.on_hover_text(if st.heart { "Remove from Liked Songs" } else { "Save to Liked Songs" }).clicked() {
+                let resp = resp.on_hover_text(if st.heart { "Liked · choose playlists" } else { "Save to Liked Songs" });
+                if resp.clicked() && !st.heart {
                     self.control("heart", json!(null));
+                }
+                // Once the song is in Liked Songs the check opens the playlist menu instead of
+                // taking it straight out. The menu closes with the pointer outside, so several
+                // playlists can be picked before it closes. A song change closes it, so the rows
+                // never switch to another song without the person seeing it.
+                if st.heart {
+                    let popup_id = egui::Popup::default_response_id(&resp);
+                    if self.playlist_check.as_ref().is_some_and(|c| c.uri != st.uri) {
+                        self.playlist_check = None;
+                        egui::Popup::close_id(ui.ctx(), popup_id);
+                    }
+                    let popup = egui::Popup::menu(&resp)
+                        .align(egui::RectAlign::TOP_START)
+                        .gap(6.0)
+                        .close_behavior(egui::PopupCloseBehavior::CloseOnClickOutside);
+                    if popup.show(|ui| self.playlist_check_menu(ui, &st.uri, &st.name)).is_none() {
+                        self.playlist_check = None;
+                    }
+                } else if self.playlist_check.is_some() {
+                    self.playlist_check = None;
                 }
             }
             if let Some(np_resp) = &np_menu {
@@ -657,6 +678,232 @@ mod tests {
             frame(vec![Event::PointerMoved(p)], &mut app, &mut bar);
             assert!(egui::Popup::is_any_open(&ctx), "{name}: menu closed on the next frame");
         }
+    }
+
+    fn liked_bar_app(ctx: &egui::Context, heart: bool) -> TonApp {
+        let mut app = TonApp::test_app(ctx);
+        app.have_state = true;
+        app.state = PlayerState {
+            uri: "spotify:track:pressure".into(),
+            name: "Pressure".into(),
+            heart,
+            artists: vec![crate::bridge::Named { name: "MIESS".into(), uri: "spotify:artist:miess".into() }],
+            album: crate::bridge::Named { name: "Pressure".into(), uri: "spotify:album:p".into() },
+            ..Default::default()
+        };
+        let mut liked = Collection { ctx: LIKED.into(), ..Default::default() };
+        if heart {
+            liked.tracks.push(Track { uri: "spotify:track:pressure".into(), ..Default::default() });
+        }
+        app.pages.insert(LIKED.into(), PageData::Ready(liked));
+        app.library = vec![
+            Card { kind: "playlist".into(), uri: "spotify:playlist:alpha".into(), name: "Alpha".into(), edit: true, ..Default::default() },
+            Card { kind: "playlist".into(), uri: "spotify:playlist:beta".into(), name: "Beta".into(), edit: true, ..Default::default() },
+            Card { kind: "playlist".into(), uri: "spotify:playlist:readonly".into(), name: "Read only".into(), edit: false, ..Default::default() },
+        ];
+        app
+    }
+
+    fn collect_text_pos(shape: &egui::Shape, out: &mut Vec<(String, egui::Pos2)>) {
+        match shape {
+            egui::Shape::Text(t) => {
+                let size = t.galley.size();
+                out.push((t.galley.text().to_string(), t.pos + vec2(size.x * 0.5, size.y * 0.5)));
+            }
+            egui::Shape::Vec(v) => {
+                for s in v {
+                    collect_text_pos(s, out);
+                }
+            }
+            _ => {}
+        }
+    }
+
+    struct BarHarness {
+        ctx: egui::Context,
+        app: TonApp,
+        bar: Rect,
+        time: f64,
+    }
+
+    impl BarHarness {
+        fn new(ctx: egui::Context, app: TonApp) -> Self {
+            Self { ctx, app, bar: Rect::NOTHING, time: 0.0 }
+        }
+
+        fn frame(&mut self, events: Vec<egui::Event>) -> egui::FullOutput {
+            self.time += 0.1;
+            let mut raw = egui::RawInput::default();
+            raw.screen_rect = Some(Rect::from_min_size(egui::Pos2::ZERO, vec2(1440.0, 900.0)));
+            raw.time = Some(self.time);
+            raw.events = events;
+            let ctx = self.ctx.clone();
+            ctx.run_ui(raw, |ui| {
+                egui::Panel::bottom("bar").exact_size(NOW_PLAYING_BAR_HEIGHT + 8.0).frame(Frame::NONE).show(ui, |ui| {
+                    self.bar = ui.max_rect();
+                    self.app.player_bar(ui);
+                });
+            })
+        }
+
+        fn heart(&self) -> egui::Pos2 {
+            pos2(self.bar.left() + 164.0, self.bar.center().y)
+        }
+
+        fn click(&mut self, p: egui::Pos2) -> egui::FullOutput {
+            self.frame(vec![egui::Event::PointerMoved(p)]);
+            self.frame(vec![egui::Event::PointerButton { pos: p, button: egui::PointerButton::Primary, pressed: true, modifiers: Default::default() }]);
+            self.frame(vec![egui::Event::PointerButton { pos: p, button: egui::PointerButton::Primary, pressed: false, modifiers: Default::default() }]);
+            self.frame(vec![egui::Event::PointerMoved(p)])
+        }
+
+        fn labels(&self, out: &egui::FullOutput) -> Vec<String> {
+            let mut labels = Vec::new();
+            for clipped in &out.shapes {
+                collect_texts(&clipped.shape, &mut labels);
+            }
+            labels
+        }
+    }
+
+    fn bridge_channels(app: &mut TonApp) -> std::sync::mpsc::Receiver<Cmd> {
+        let (cmd_tx, cmd_rx) = std::sync::mpsc::channel();
+        let (_evt_tx, evt_rx) = std::sync::mpsc::channel();
+        app.bridge = Bridge { tx: cmd_tx, rx: evt_rx };
+        cmd_rx
+    }
+
+    #[test]
+    fn plus_in_the_player_bar_still_saves_to_liked_songs_without_opening_a_menu() {
+        let ctx = egui::Context::default();
+        let app = liked_bar_app(&ctx, false);
+        let mut h = BarHarness::new(ctx.clone(), app);
+        let cmd_rx = bridge_channels(&mut h.app);
+        h.frame(vec![]);
+        let p = h.heart();
+        for _ in 0..4 {
+            h.frame(vec![egui::Event::PointerMoved(p)]);
+        }
+        let out = h.click(p);
+        let sent: Vec<_> = cmd_rx.try_iter().collect();
+        assert!(sent.iter().any(|c| matches!(c, Cmd::Control("heart", v) if v.is_null())), "heart not sent: {sent:?}");
+        assert!(h.app.playlist_check.is_none(), "the plus must not open the playlist menu");
+        assert!(!h.labels(&out).iter().any(|l| l == "New playlist"), "the plus must not open a menu");
+    }
+
+    #[test]
+    fn check_in_liked_songs_opens_the_playlist_menu_and_adds_or_removes_without_closing() {
+        let ctx = egui::Context::default();
+        let app = liked_bar_app(&ctx, true);
+        let mut h = BarHarness::new(ctx.clone(), app);
+        let cmd_rx = bridge_channels(&mut h.app);
+        h.frame(vec![]);
+        let heart = h.heart();
+        for _ in 0..4 {
+            h.frame(vec![egui::Event::PointerMoved(heart)]);
+        }
+        let out = h.click(heart);
+        assert!(egui::Popup::is_any_open(&ctx), "the check did not open a menu");
+        let sent: Vec<_> = cmd_rx.try_iter().collect();
+        assert!(
+            sent.iter().any(|c| matches!(c, Cmd::PlaylistMembership { uri, playlists } if uri == "spotify:track:pressure" && playlists == &vec!["spotify:playlist:alpha".to_string(), "spotify:playlist:beta".to_string()])),
+            "opening the menu did not ask which playlists hold the song: {sent:?}"
+        );
+        assert!(matches!(h.app.playlist_check.as_ref().map(|c| &c.state), Some(PlaylistCheckState::Loading)));
+        assert!(h.labels(&out).iter().any(|l| l == "Checking playlists…"), "loading state not shown");
+        let mut hits = HashMap::new();
+        hits.insert("spotify:playlist:alpha".to_string(), crate::bridge::PlaylistHit { present: true, uid: "uid-1".into(), ..Default::default() });
+        hits.insert("spotify:playlist:beta".to_string(), crate::bridge::PlaylistHit::default());
+        h.app.apply_playlist_membership("spotify:track:pressure".into(), vec!["spotify:playlist:alpha".into(), "spotify:playlist:beta".into()], Ok(hits));
+        // One frame lets the popup settle on its new height before we read row positions.
+        h.frame(vec![egui::Event::PointerMoved(heart)]);
+        let out = h.frame(vec![egui::Event::PointerMoved(heart)]);
+        let labels = h.labels(&out);
+        for label in ["New playlist", "Alpha", "Beta", "Remove from your Liked Songs"] {
+            assert!(labels.iter().any(|l| l == label), "menu is missing {label:?}; got {labels:?}");
+        }
+        assert!(!labels.iter().any(|l| l == "Read only"), "a playlist you cannot edit must not be listed");
+        let mut positions = Vec::new();
+        for clipped in &out.shapes {
+            collect_text_pos(&clipped.shape, &mut positions);
+        }
+        for (name, playlist, uid, checked) in [("Alpha", "spotify:playlist:alpha", "uid-1", false), ("Beta", "spotify:playlist:beta", "", true)] {
+            let p = positions.iter().find(|(t, _)| t == name).map(|(_, p)| *p).unwrap_or_else(|| panic!("{name} was not drawn"));
+            let _ = h.click(p);
+            assert!(egui::Popup::is_any_open(&ctx), "the menu closed after picking {name}");
+            let sent: Vec<_> = cmd_rx.try_iter().collect();
+            if uid.is_empty() {
+                assert!(
+                    sent.iter().any(|c| matches!(c, Cmd::Edit { op: "addTo", arg, .. } if arg["playlist"] == playlist && arg["uris"] == json!(["spotify:track:pressure"]) && arg["check"] == true)),
+                    "addTo not sent for {name}: {sent:?}"
+                );
+            } else {
+                assert!(
+                    sent.iter().any(|c| matches!(c, Cmd::Edit { op: "removeFrom", arg, .. } if arg["playlist"] == playlist && arg["uri"] == "spotify:track:pressure" && arg["uid"] == uid)),
+                    "removeFrom not sent for {name}: {sent:?}"
+                );
+            }
+            assert!(
+                sent.iter().any(|c| matches!(c, Cmd::PlaylistMembership { uri, playlists } if uri == "spotify:track:pressure" && playlists == &vec![playlist.to_string()])),
+                "membership refresh not requested for {name}: {sent:?}"
+            );
+            let hit = h.app.playlist_hit("spotify:track:pressure", playlist).expect("menu row state");
+            assert_eq!(hit.present, checked, "{name} membership did not update");
+            assert!(hit.pending, "{name} row should wait for its fresh answer");
+        }
+    }
+
+    #[test]
+    fn membership_answers_merge_partial_refreshes_and_ignore_other_songs() {
+        let ctx = egui::Context::default();
+        let mut app = liked_bar_app(&ctx, true);
+        let cmd_rx = bridge_channels(&mut app);
+        let lists = app.editable_playlists();
+        app.ensure_playlist_check("spotify:track:pressure", &lists);
+        let sent: Vec<_> = cmd_rx.try_iter().collect();
+        assert!(
+            sent.iter().any(|c| matches!(c, Cmd::PlaylistMembership { uri, playlists } if uri == "spotify:track:pressure" && playlists == &vec!["spotify:playlist:alpha".to_string(), "spotify:playlist:beta".to_string()])),
+            "no membership request sent: {sent:?}"
+        );
+        assert!(matches!(app.playlist_check.as_ref().map(|c| &c.state), Some(PlaylistCheckState::Loading)));
+        let uri = "spotify:track:pressure".to_string();
+        let all = vec!["spotify:playlist:alpha".to_string(), "spotify:playlist:beta".to_string()];
+        let mut full = HashMap::new();
+        full.insert("spotify:playlist:alpha".to_string(), crate::bridge::PlaylistHit { present: true, uid: "uid-1".into(), ..Default::default() });
+        full.insert("spotify:playlist:beta".to_string(), crate::bridge::PlaylistHit::default());
+        app.apply_playlist_membership(uri.clone(), all.clone(), Ok(full));
+        assert!(app.playlist_hit(&uri, "spotify:playlist:alpha").is_some_and(|h| h.present && h.uid == "uid-1"));
+        let mut partial = HashMap::new();
+        partial.insert("spotify:playlist:alpha".to_string(), crate::bridge::PlaylistHit::default());
+        app.apply_playlist_membership(uri.clone(), vec!["spotify:playlist:alpha".into()], Ok(partial));
+        assert!(app.playlist_hit(&uri, "spotify:playlist:alpha").is_some_and(|h| !h.present && !h.pending));
+        assert!(app.playlist_hit(&uri, "spotify:playlist:beta").is_some(), "partial refresh dropped another playlist");
+        let mut wrong = HashMap::new();
+        wrong.insert("spotify:playlist:alpha".to_string(), crate::bridge::PlaylistHit { present: true, uid: "uid-2".into(), ..Default::default() });
+        app.apply_playlist_membership("spotify:track:other".into(), all.clone(), Ok(wrong));
+        assert!(app.playlist_hit(&uri, "spotify:playlist:alpha").is_some_and(|h| !h.present), "an answer for another song changed the rows");
+        app.apply_playlist_membership(uri, all, Err("boom".into()));
+        assert!(matches!(app.playlist_check.as_ref().map(|c| &c.state), Some(PlaylistCheckState::Failed)));
+    }
+
+    #[test]
+    fn a_song_change_closes_the_playlist_menu() {
+        let ctx = egui::Context::default();
+        let app = liked_bar_app(&ctx, true);
+        let mut h = BarHarness::new(ctx.clone(), app);
+        let _cmd_rx = bridge_channels(&mut h.app);
+        h.frame(vec![]);
+        let heart = h.heart();
+        for _ in 0..4 {
+            h.frame(vec![egui::Event::PointerMoved(heart)]);
+        }
+        h.click(heart);
+        assert!(egui::Popup::is_any_open(&ctx), "the check did not open a menu");
+        h.app.state.uri = "spotify:track:other".into();
+        h.app.state.name = "Other song".into();
+        h.frame(vec![egui::Event::PointerMoved(heart)]);
+        assert!(!egui::Popup::is_any_open(&ctx), "the playlist menu stayed open on another song");
+        assert!(h.app.playlist_check.is_none());
     }
 
     #[test]
