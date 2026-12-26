@@ -2309,6 +2309,7 @@ impl TonApp {
                         self.library_loaded=false;
                         self.pages.clear();
                         self.pending_playlist_images.clear();
+                        self.pending_edit_details = None;
                         self.recs.clear();
                         self.playlist_check = None;
                         self.mixes = Default::default();
@@ -2328,6 +2329,7 @@ impl TonApp {
                         // Never carry links, old track results or previous-account pages across logins.
                         if known {self.pages.clear();} else {self.pages.retain(|_,p|matches!(p,PageData::Loading));}
                         self.pending_playlist_images.clear();
+                        self.pending_edit_details = None;
                         self.recs.clear();
                         self.library.clear();
                         self.library_loaded=false;
@@ -2351,6 +2353,7 @@ impl TonApp {
                         self.library_loaded=false;
                         self.pages.clear();
                         self.pending_playlist_images.clear();
+                        self.pending_edit_details = None;
                         self.recs.clear();
                         self.library_toggle=None;
                         self.back.clear(); self.fwd.clear();
