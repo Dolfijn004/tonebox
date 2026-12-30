@@ -88,12 +88,15 @@ window.__tonebox = (() => {
     const t = d.track || d;
     const tempo = Number(t.tempo ?? d.tempo);
     if (!Number.isFinite(tempo) || tempo < 40 || tempo > 240) return null;
-    const loud = Number(t.loudness ?? d.loudness);
     // Audio analysis has no energy/valence: loudness and major/minor key are honest proxies.
-    const energy = Number.isFinite(loud) ? clamp01((loud + 60) / 60) : 0.5;
-    const mode = Number(t.mode ?? d.mode);
-    const mood = mode === 1 ? 0.7 : mode === 0 ? 0.3 : 0.5;
-    return { tempo, energy, mood };
+    // A missing field makes the whole fit null; never fill in a neutral value that looks measured.
+    const rawLoud = t.loudness ?? d.loudness;
+    const loud = Number(rawLoud);
+    if (rawLoud === undefined || rawLoud === null || !Number.isFinite(loud)) return null;
+    const rawMode = t.mode ?? d.mode;
+    const mode = Number(rawMode);
+    if (rawMode === undefined || rawMode === null || (mode !== 0 && mode !== 1)) return null;
+    return { tempo, energy: clamp01((loud + 60) / 60), mood: mode === 1 ? 0.7 : 0.3 };
   };
   const audioFor = async (uri) => {
     if (!uri || !uri.startsWith("spotify:track:")) return null;
@@ -536,13 +539,18 @@ window.__tonebox = (() => {
     async recommendations(uri, sampleUris, artistUris) {
       let candidates = [];
       let payloadSource = "spotify";
+      let primaryError = "";
       try {
-        const r = await Spicetify.CosmosAsync.post("https://spclient.wg.spotify.com/playlistextender/extendp/", {
-          playlistURI: uri, trackSkipIDs: [], numResults: 20,
-        });
+        const r = await Promise.race([
+          Spicetify.CosmosAsync.post("https://spclient.wg.spotify.com/playlistextender/extendp/", {
+            playlistURI: uri, trackSkipIDs: [], numResults: 20,
+          }),
+          new Promise((_, rej) => setTimeout(() => rej(new Error("timed out")), 4000)),
+        ]);
         candidates = recListOf(r).map(recTrackFrom).filter(Boolean);
       } catch (e) {
         candidates = [];
+        primaryError = String((e && e.message) || e || "failed");
       }
       if (!candidates.length && Array.isArray(artistUris) && artistUris.length) {
         payloadSource = "artist";
@@ -555,6 +563,8 @@ window.__tonebox = (() => {
           } catch (e) {}
         }
       }
+      // A failed service with no fallback result is an error, not "no suggestions".
+      if (!candidates.length && primaryError) throw new Error("Spotify's playlist suggestions did not respond; try again");
       const seen = new Set();
       candidates = candidates.filter((c) => {
         if (!c || !c.uri || seen.has(c.uri)) return false;

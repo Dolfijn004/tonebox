@@ -446,6 +446,9 @@ impl TonApp {
                 ui.horizontal(|ui| {
                     ui.add_space(pad);
                     ui.label(egui::RichText::new(format!("Could not load suggestions: {e}")).font(regular(14.0)).color(sub));
+                    if self.conn == Conn::Connected && pill(ui, "Try again", self.c("button"), on(self.c("button")), None).clicked() {
+                        self.request_recommendations(&data.ctx);
+                    }
                 });
             }
             Some(RecState::Ready(set)) => {
@@ -1077,12 +1080,12 @@ mod tests {
                     ..Default::default()
                 },
                 source: "spotify".into(),
-                audio: Some(AudioFit { tempo: 124.0, energy: 0.8, mood: 0.7 }),
+                audio: Some(AudioFit { tempo: Some(124.0), energy: Some(0.8), mood: Some(0.7) }),
             }],
             seed_audio: vec![
-                SeedAudio { uri: "spotify:track:s1".into(), fit: AudioFit { tempo: 122.0, energy: 0.78, mood: 0.7 } },
-                SeedAudio { uri: "spotify:track:s2".into(), fit: AudioFit { tempo: 125.0, energy: 0.8, mood: 0.7 } },
-                SeedAudio { uri: "spotify:track:s3".into(), fit: AudioFit { tempo: 123.0, energy: 0.8, mood: 0.7 } },
+                SeedAudio { uri: "spotify:track:s1".into(), fit: AudioFit { tempo: Some(122.0), energy: Some(0.78), mood: Some(0.7) } },
+                SeedAudio { uri: "spotify:track:s2".into(), fit: AudioFit { tempo: Some(125.0), energy: Some(0.8), mood: Some(0.7) } },
+                SeedAudio { uri: "spotify:track:s3".into(), fit: AudioFit { tempo: Some(123.0), energy: Some(0.8), mood: Some(0.7) } },
             ],
             seed_total: 4,
         };
@@ -1090,6 +1093,7 @@ mod tests {
         assert!(set.using_audio && set.items.len() == 1, "expected one audio-backed suggestion");
         app.recs.insert(uri.into(), RecCacheEntry {
             fingerprint: crate::recommend::playlist_fingerprint(&page.tracks),
+            ticket: 0,
             state: RecState::Ready(set),
         });
         (app, cmd_rx)
@@ -1581,8 +1585,9 @@ mod tests {
         app.pages.insert(uri.into(), PageData::Ready(page));
         app.request_recommendations(uri);
         let sent: Vec<_> = cmd_rx.try_iter().collect();
-        let Some(Cmd::Recommendations { uri: got, samples, artists }) = sent.first() else { panic!("no request sent: {sent:?}"); };
+        let Some(Cmd::Recommendations { uri: got, ticket, samples, artists }) = sent.first() else { panic!("no request sent: {sent:?}"); };
         assert_eq!(got, uri);
+        assert!(*ticket > 0, "a request needs a ticket: {ticket}");
         assert_eq!(samples, &vec!["spotify:track:0".to_string(), "spotify:track:3".to_string(), "spotify:track:6".to_string(), "spotify:track:9".to_string()]);
         assert_eq!(artists.len(), 3, "top three artists: {artists:?}");
         assert_eq!(artists[0], "spotify:artist:a");
@@ -1615,7 +1620,7 @@ mod tests {
         page.tracks = vec![Track { uri: "spotify:track:pressure".into(), name: "Pressure".into(), artists: vec![Named { name: "MIESS".into(), uri: "spotify:artist:miess".into() }], ms: 200_000.0, ..Default::default() }];
         let fp = crate::recommend::playlist_fingerprint(&page.tracks);
         app.pages.insert(uri.into(), PageData::Ready(page));
-        app.recs.insert(uri.into(), RecCacheEntry { fingerprint: fp, state: RecState::Loading });
+        app.recs.insert(uri.into(), RecCacheEntry { fingerprint: fp, ticket: 7, state: RecState::Loading });
         let payload = RecPayload {
             source: "spotify".into(),
             candidates: vec![RecCandidate {
@@ -1626,7 +1631,7 @@ mod tests {
             seed_audio: vec![],
             seed_total: 4,
         };
-        app.apply_recommendations(uri, Ok(payload));
+        app.apply_recommendations(uri, 7, Ok(payload));
         match app.recs.get(uri).map(|e| &e.state) {
             Some(RecState::Ready(set)) => {
                 assert_eq!(set.items.len(), 1);
@@ -1635,8 +1640,104 @@ mod tests {
             }
             _ => panic!("recommendations were not applied"),
         }
-        app.apply_recommendations(uri, Err("offline".into()));
+        app.apply_recommendations(uri, 7, Err("offline".into()));
         assert!(matches!(app.recs.get(uri).map(|e| &e.state), Some(RecState::Failed(e)) if e == "offline"));
+    }
+
+    fn rec_payload(name: &str) -> crate::recommend::RecPayload {
+        use crate::bridge::Named;
+        use crate::recommend::{RecCandidate, RecPayload};
+        RecPayload {
+            source: "spotify".into(),
+            candidates: vec![RecCandidate {
+                track: Track {
+                    uri: format!("spotify:track:{}", name.to_lowercase().replace(' ', "-")),
+                    name: name.into(),
+                    artists: vec![Named { name: "MIESS".into(), uri: "spotify:artist:miess".into() }],
+                    ms: 205_000.0,
+                    ..Default::default()
+                },
+                source: "spotify".into(),
+                audio: None,
+            }],
+            seed_audio: vec![],
+            seed_total: 4,
+        }
+    }
+
+    #[test]
+    fn a_late_recommendation_reply_for_an_older_track_list_is_ignored() {
+        use crate::bridge::{Bridge, Cmd, Named};
+        let ctx = egui::Context::default();
+        let mut app = TonApp::test_app(&ctx);
+        let (cmd_tx, cmd_rx) = std::sync::mpsc::channel();
+        let (_evt_tx, evt_rx) = std::sync::mpsc::channel();
+        app.bridge = Bridge { tx: cmd_tx, rx: evt_rx };
+        let uri = "spotify:playlist:p";
+        let mut page = Collection::default();
+        page.ctx = uri.into();
+        page.tracks = vec![Track { uri: "spotify:track:pressure".into(), name: "Pressure".into(), artists: vec![Named { name: "MIESS".into(), uri: "spotify:artist:miess".into() }], ms: 200_000.0, ..Default::default() }];
+        app.pages.insert(uri.into(), PageData::Ready(page));
+        app.request_recommendations(uri);
+        let first_ticket = match cmd_rx.try_iter().next() {
+            Some(Cmd::Recommendations { ticket, .. }) => ticket,
+            other => panic!("no first request: {other:?}"),
+        };
+        // The playlist changes while the first request is still in flight.
+        if let Some(PageData::Ready(c)) = app.pages.get_mut(uri) {
+            c.tracks.push(Track { uri: "spotify:track:new".into(), name: "New".into(), ..Default::default() });
+        }
+        app.request_recommendations(uri);
+        let second_ticket = match cmd_rx.try_iter().next() {
+            Some(Cmd::Recommendations { ticket, .. }) => ticket,
+            other => panic!("changed playlist did not request again: {other:?}"),
+        };
+        assert_ne!(first_ticket, second_ticket);
+        // The late reply for the old track list must not land on the new entry.
+        app.apply_recommendations(uri, first_ticket, Ok(rec_payload("Old Suggestion")));
+        assert!(matches!(app.recs.get(uri).map(|e| &e.state), Some(RecState::Loading)), "stale reply replaced the loading state");
+        // The reply for the current request is applied.
+        app.apply_recommendations(uri, second_ticket, Ok(rec_payload("New Suggestion")));
+        match app.recs.get(uri).map(|e| &e.state) {
+            Some(RecState::Ready(set)) => {
+                let names: Vec<&str> = set.items.iter().map(|s| s.track.name.as_str()).collect();
+                assert_eq!(names, ["New Suggestion"]);
+            }
+            _ => panic!("current reply was not applied"),
+        }
+    }
+
+    #[test]
+    fn failed_recommendations_are_not_cached_and_try_again_requests_again() {
+        use crate::bridge::{Bridge, Cmd, Named};
+        let ctx = egui::Context::default();
+        let mut app = TonApp::test_app(&ctx);
+        let (cmd_tx, cmd_rx) = std::sync::mpsc::channel();
+        let (_evt_tx, evt_rx) = std::sync::mpsc::channel();
+        app.bridge = Bridge { tx: cmd_tx, rx: evt_rx };
+        let uri = "spotify:playlist:p";
+        let mut page = Collection::default();
+        page.ctx = uri.into();
+        page.tracks = vec![Track { uri: "spotify:track:pressure".into(), name: "Pressure".into(), artists: vec![Named { name: "MIESS".into(), uri: "spotify:artist:miess".into() }], ms: 200_000.0, ..Default::default() }];
+        app.pages.insert(uri.into(), PageData::Ready(page));
+        app.request_recommendations(uri);
+        let first_ticket = match cmd_rx.try_iter().next() {
+            Some(Cmd::Recommendations { ticket, .. }) => ticket,
+            other => panic!("no request: {other:?}"),
+        };
+        app.apply_recommendations(uri, first_ticket, Err("Spotify's playlist suggestions did not respond; try again".into()));
+        assert!(matches!(app.recs.get(uri).map(|e| &e.state), Some(RecState::Failed(e)) if e.contains("did not respond")));
+        // A failed entry is not a cache hit: the same track list asks again (Try again button or reopen).
+        app.request_recommendations(uri);
+        let second_ticket = match cmd_rx.try_iter().next() {
+            Some(Cmd::Recommendations { ticket, .. }) => ticket,
+            other => panic!("failed suggestions were cached; no new request: {other:?}"),
+        };
+        assert_ne!(first_ticket, second_ticket);
+        assert!(matches!(app.recs.get(uri).map(|e| &e.state), Some(RecState::Loading)), "retry must show loading, not the old failure");
+        // A late failure from the older request must not overwrite the active retry.
+        app.apply_recommendations(uri, first_ticket, Err("late failure".into()));
+        assert!(matches!(app.recs.get(uri).map(|e| &e.state), Some(RecState::Loading)), "stale failure overwrote the retry");
     }
 
     fn sort_sample() -> Vec<Track> {

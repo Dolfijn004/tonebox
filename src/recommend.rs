@@ -22,11 +22,11 @@ pub const MAX_PER_ARTIST: usize = 2;
 #[derive(Clone, Debug, Default, Deserialize, Serialize, PartialEq)]
 pub struct AudioFit {
     #[serde(default)]
-    pub tempo: f64,
+    pub tempo: Option<f64>,
     #[serde(default)]
-    pub energy: f64,
+    pub energy: Option<f64>,
     #[serde(default)]
-    pub mood: f64,
+    pub mood: Option<f64>,
 }
 
 /// One candidate from the bridge, with its track metadata and optional audio proxies.
@@ -92,11 +92,12 @@ pub fn playlist_fingerprint(tracks: &[Track]) -> String {
     format!("{:016x}:{}", h.finish(), tracks.len())
 }
 
+/// A fit counts only when all three proxies were measured. A missing field stays `None`
+/// instead of becoming a neutral value that looks measured.
 fn valid_audio(a: &AudioFit) -> bool {
-    a.tempo.is_finite()
-        && (40.0..=240.0).contains(&a.tempo)
-        && a.energy.is_finite()
-        && a.mood.is_finite()
+    a.tempo.is_some_and(|t| t.is_finite() && (40.0..=240.0).contains(&t))
+        && a.energy.is_some_and(|e| e.is_finite() && (0.0..=1.0).contains(&e))
+        && a.mood.is_some_and(|m| m.is_finite() && (0.0..=1.0).contains(&m))
 }
 
 fn artist_key(name: &str) -> String {
@@ -133,10 +134,13 @@ pub fn build_recommendations(seed: &[Track], payload: &RecPayload) -> Recommenda
         None
     } else {
         let n = valid_seed_audio.len() as f64;
+        let avg = |pick: fn(&AudioFit) -> Option<f64>| {
+            valid_seed_audio.iter().map(|s| pick(&s.fit).unwrap_or(0.0)).sum::<f64>() / n
+        };
         Some(AudioFit {
-            tempo: valid_seed_audio.iter().map(|s| s.fit.tempo).sum::<f64>() / n,
-            energy: valid_seed_audio.iter().map(|s| s.fit.energy).sum::<f64>() / n,
-            mood: valid_seed_audio.iter().map(|s| s.fit.mood).sum::<f64>() / n,
+            tempo: Some(avg(|a| a.tempo)),
+            energy: Some(avg(|a| a.energy)),
+            mood: Some(avg(|a| a.mood)),
         })
     };
     let lengths: Vec<f64> = seed.iter().map(|t| t.ms).filter(|ms| *ms > 0.0).collect();
@@ -180,9 +184,9 @@ pub fn build_recommendations(seed: &[Track], payload: &RecPayload) -> Recommenda
 
         let (tempo_fit, energy_fit, mood_fit) = match (using_audio, target, cand_audio) {
             (true, Some(t), Some(a)) => (
-                1.0 - ((a.tempo - t.tempo).abs() / 50.0).min(1.0),
-                1.0 - (a.energy - t.energy).abs().min(1.0),
-                1.0 - (a.mood - t.mood).abs().min(1.0),
+                1.0 - ((a.tempo.unwrap_or(0.0) - t.tempo.unwrap_or(0.0)).abs() / 50.0).min(1.0),
+                1.0 - (a.energy.unwrap_or(0.0) - t.energy.unwrap_or(0.0)).abs().min(1.0),
+                1.0 - (a.mood.unwrap_or(0.0) - t.mood.unwrap_or(0.0)).abs().min(1.0),
             ),
             _ => (0.35, 0.35, 0.35),
         };
@@ -205,13 +209,14 @@ pub fn build_recommendations(seed: &[Track], payload: &RecPayload) -> Recommenda
         }
         if using_audio {
             if let (Some(t), Some(a)) = (target, cand_audio) {
-                if (a.tempo - t.tempo).abs() <= 10.0 {
-                    reasons.push(format!("Tempo close to the playlist (~{:.0} BPM)", t.tempo));
+                let (tt, te, tm) = (t.tempo.unwrap_or(0.0), t.energy.unwrap_or(0.0), t.mood.unwrap_or(0.0));
+                if (a.tempo.unwrap_or(0.0) - tt).abs() <= 10.0 {
+                    reasons.push(format!("Tempo close to the playlist (~{tt:.0} BPM)"));
                 }
-                if (a.energy - t.energy).abs() <= 0.15 {
+                if (a.energy.unwrap_or(0.0) - te).abs() <= 0.15 {
                     reasons.push("Similar energy to the playlist".to_string());
                 }
-                if (a.mood - t.mood).abs() <= 0.20 {
+                if (a.mood.unwrap_or(0.0) - tm).abs() <= 0.20 {
                     reasons.push("Similar mood to the playlist".to_string());
                 }
             }
@@ -313,14 +318,14 @@ mod tests {
                 candidate(
                     track("spotify:track:a", "Pressure Again", "MIESS", "spotify:artist:miess", 205_000.0),
                     "spotify",
-                    Some(AudioFit { tempo: 122.0, energy: 0.8, mood: 0.7 }),
+                    Some(AudioFit { tempo: Some(122.0), energy: Some(0.8), mood: Some(0.7) }),
                 ),
                 candidate(track("spotify:track:b", "Unrelated", "Other", "spotify:artist:other", 40_000.0), "spotify", None),
             ],
             seed_audio: vec![
-                SeedAudio { uri: "spotify:track:s1".into(), fit: AudioFit { tempo: 124.0, energy: 0.78, mood: 0.68 } },
-                SeedAudio { uri: "spotify:track:s2".into(), fit: AudioFit { tempo: 120.0, energy: 0.82, mood: 0.72 } },
-                SeedAudio { uri: "spotify:track:s3".into(), fit: AudioFit { tempo: 123.0, energy: 0.80, mood: 0.70 } },
+                SeedAudio { uri: "spotify:track:s1".into(), fit: AudioFit { tempo: Some(124.0), energy: Some(0.78), mood: Some(0.68) } },
+                SeedAudio { uri: "spotify:track:s2".into(), fit: AudioFit { tempo: Some(120.0), energy: Some(0.82), mood: Some(0.72) } },
+                SeedAudio { uri: "spotify:track:s3".into(), fit: AudioFit { tempo: Some(123.0), energy: Some(0.80), mood: Some(0.70) } },
             ],
             seed_total: 1,
         };
@@ -418,6 +423,36 @@ mod tests {
         let after = playlist_fingerprint(&seed);
         assert_ne!(before, after);
         assert_eq!(after, playlist_fingerprint(&seed));
+    }
+
+    #[test]
+    fn missing_audio_fields_stay_none_and_do_not_claim_measurements() {
+        let seed = vec![track("spotify:track:pressure", "Pressure", "MIESS", "spotify:artist:miess", 200_000.0)];
+        let partial: AudioFit = serde_json::from_str(r#"{"tempo":124.0,"energy":null,"mood":null}"#).unwrap();
+        let empty: AudioFit = serde_json::from_str(r#"{"tempo":124.0}"#).unwrap();
+        assert_eq!(partial.energy, None);
+        assert_eq!(empty.mood, None);
+        let payload = RecPayload {
+            source: "spotify".into(),
+            candidates: vec![candidate(
+                track("spotify:track:a", "Pressure Again", "MIESS", "spotify:artist:miess", 202_000.0),
+                "spotify",
+                Some(partial),
+            )],
+            seed_audio: vec![
+                SeedAudio { uri: "spotify:track:s1".into(), fit: empty.clone() },
+                SeedAudio { uri: "spotify:track:s2".into(), fit: empty },
+            ],
+            seed_total: 2,
+        };
+        let set = build_recommendations(&seed, &payload);
+        assert!(!set.using_audio, "partial audio must not count as measured audio");
+        assert_eq!(set.feature_tracks, 0);
+        assert!(
+            !set.items[0].reasons.iter().any(|r| r.contains("Tempo") || r.contains("energy") || r.contains("mood")),
+            "{:?}", set.items[0].reasons
+        );
+        assert!(set.basis.contains("not available"), "{}", set.basis);
     }
 
     #[test]

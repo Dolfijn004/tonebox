@@ -461,6 +461,7 @@ enum RecState {
 #[derive(Clone)]
 struct RecCacheEntry {
     fingerprint: String,
+    ticket: u64,
     state: RecState,
 }
 
@@ -599,6 +600,8 @@ pub struct TonApp {
     pending_playlist_images: HashMap<String, (String, Instant)>,
     /// Playlist suggestions, kept per playlist until its track list changes.
     recs: HashMap<String, RecCacheEntry>,
+    /// Last ticket given to a playlist suggestion request; replies for older tickets are ignored.
+    rec_ticket: u64,
     route: Route,
     back: Vec<Route>,
     fwd: Vec<Route>,
@@ -882,6 +885,7 @@ impl TonApp {
             pages: HashMap::new(),
             pending_playlist_images: HashMap::new(),
             recs: HashMap::new(),
+            rec_ticket: 0,
             route: Route::Home,
             back: vec![],
             fwd: vec![],
@@ -1646,13 +1650,18 @@ impl TonApp {
             return;
         }
         let fingerprint = crate::recommend::playlist_fingerprint(&tracks);
-        if self.recs.get(uri).is_some_and(|e| e.fingerprint == fingerprint) {
-            return;
+        // A failure is never kept as an answer: the page or the Try again button may ask again.
+        if let Some(e) = self.recs.get(uri) {
+            if e.fingerprint == fingerprint && !matches!(e.state, RecState::Failed(_)) {
+                return;
+            }
         }
         if self.recs.len() >= 24 {
             self.recs.clear();
         }
-        self.recs.insert(uri.to_string(), RecCacheEntry { fingerprint, state: RecState::Loading });
+        self.rec_ticket = self.rec_ticket.wrapping_add(1);
+        let ticket = self.rec_ticket;
+        self.recs.insert(uri.to_string(), RecCacheEntry { fingerprint, ticket, state: RecState::Loading });
         // Keep the engine work small: four evenly spread songs for audio analysis and the top
         // three artists in the playlist for the fallback candidate source.
         let n = tracks.len();
@@ -1676,20 +1685,23 @@ impl TonApp {
         let mut artists: Vec<(usize, &str, &str)> = counts.into_iter().map(|(uri, (n, name))| (n, uri, name)).collect();
         artists.sort_by(|a, b| b.0.cmp(&a.0).then_with(|| a.2.cmp(b.2)));
         let artists: Vec<String> = artists.into_iter().take(3).map(|(_, uri, _)| uri.to_string()).collect();
-        self.bridge.send(Cmd::Recommendations { uri: uri.to_string(), samples, artists });
+        self.bridge.send(Cmd::Recommendations { uri: uri.to_string(), ticket, samples, artists });
     }
 
-    fn apply_recommendations(&mut self, uri: &str, r: Result<crate::recommend::RecPayload, String>) {
-        if let Err(e) = &r {
-            crate::logger::warn(&format!("recommendations failed ({uri}): {e}"));
-        }
+    fn apply_recommendations(&mut self, uri: &str, ticket: u64, r: Result<crate::recommend::RecPayload, String>) {
         let seed = self.seed_tracks(uri);
-        if let Some(entry) = self.recs.get_mut(uri) {
-            entry.state = match r {
-                Ok(p) => RecState::Ready(crate::recommend::build_recommendations(&seed, &p)),
-                Err(e) => RecState::Failed(e),
-            };
+        let Some(entry) = self.recs.get_mut(uri) else { return; };
+        if entry.ticket != ticket {
+            // A late reply for an older track list must not replace newer suggestions.
+            return;
         }
+        entry.state = match r {
+            Ok(p) => RecState::Ready(crate::recommend::build_recommendations(&seed, &p)),
+            Err(e) => {
+                crate::logger::warn(&format!("recommendations failed ({uri}): {e}"));
+                RecState::Failed(e)
+            }
+        };
     }
 
     /// Change the library or a playlist; `done` is shown when Spotify accepted it, and the
@@ -2257,7 +2269,7 @@ impl TonApp {
                     g.see(&c.sub);
                 }
             }
-            Evt::Recommendations(_, Ok(p)) => {
+            Evt::Recommendations(_, _, Ok(p)) => {
                 for c in &p.candidates {
                     track(g, &c.track);
                 }
@@ -2461,7 +2473,7 @@ impl TonApp {
                         }
                     }
                 }
-                Evt::Recommendations(uri, r) => self.apply_recommendations(&uri, r),
+                Evt::Recommendations(uri, ticket, r) => self.apply_recommendations(&uri, ticket, r),
                 Evt::Search(q, r) => {
                     if let Err(e) = &r {
                         crate::logger::error(&format!("search failed: {e}"));
@@ -4667,6 +4679,7 @@ impl TonApp {
             pages: HashMap::new(),
             pending_playlist_images: HashMap::new(),
             recs: HashMap::new(),
+            rec_ticket: 0,
             route: Route::Home,
             back: vec![],
             fwd: vec![],

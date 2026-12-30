@@ -261,8 +261,9 @@ pub enum Cmd {
     /// Resync an open playlist and refresh its metadata and track list.
     PlaylistRefresh(String),
     Search(String),
-    /// Read suggested songs for a playlist from Spotify's playlist service.
-    Recommendations { uri: String, samples: Vec<String>, artists: Vec<String> },
+    /// Read suggested songs for a playlist from Spotify's playlist service. The ticket ties
+    /// the reply to one request, so a late reply for an older track list is ignored.
+    Recommendations { uri: String, ticket: u64, samples: Vec<String>, artists: Vec<String> },
     Play { ctx: String, uri: String, uid: String, idx: i64 },
     SharedPlay(crate::shared_link::Track, Instant, crate::shared_link::Ticket),
     Control(&'static str, Value),
@@ -368,7 +369,7 @@ pub enum Evt {
     Search(String, Result<SearchResult, String>),
     /// Suggested songs for a playlist: the raw candidates from the engine, to be ranked by
     /// `recommend::build_recommendations`.
-    Recommendations(String, Result<crate::recommend::RecPayload, String>),
+    Recommendations(String, u64, Result<crate::recommend::RecPayload, String>),
     Queue(Vec<Track>),
     Recent(Vec<Track>),
     /// What the person's script asked of Tonebox since the last look (menu items, buttons,
@@ -774,12 +775,12 @@ impl Worker {
                 let r = self.call(&format!("search({})", js_str(&q))).and_then(|v| serde_json::from_value::<SearchResult>(v).map_err(|e| e.to_string()));
                 self.emit(Evt::Search(q, r));
             }
-            Cmd::Recommendations { uri, samples, artists } => {
+            Cmd::Recommendations { uri, ticket, samples, artists } => {
                 let samples_js = serde_json::to_string(&samples).unwrap_or_else(|_| "[]".into());
                 let artists_js = serde_json::to_string(&artists).unwrap_or_else(|_| "[]".into());
                 let call = format!("recommendations({},{},{})", js_str(&uri), samples_js, artists_js);
                 let r = self.call(&call).and_then(|v| serde_json::from_value::<crate::recommend::RecPayload>(v).map_err(|e| e.to_string()));
-                self.emit(Evt::Recommendations(uri, r));
+                self.emit(Evt::Recommendations(uri, ticket, r));
             }
             Cmd::SharedPlay(track, until, ticket) => {
                 if !ticket.current() || Instant::now() >= until { return Ok(()); } // never play a stale request after reconnection
