@@ -20,6 +20,12 @@
 ### Startup fix
 - A `--open` or `--page` start route and its loading page are kept when the first live Spotify identity matches the cached session. A real account switch still leaves the old page and goes Home.
 
+### Playlist suggestion guards
+- A late playlist suggestion reply for an older track list is ignored, so it cannot replace the suggestions for the song that is playing now.
+- Spotify's playlist extender call now has a 4 second timeout. When it does not answer, ToneBox says the suggestions did not respond instead of showing an empty list.
+- Failed suggestion lookups are not cached. The suggestions panel shows **Try again**, which asks Spotify again.
+- When Spotify's audio analysis lacks tempo, loudness or mode, ToneBox no longer fills in neutral values. The suggestion basis leaves that song's audio out instead of claiming measurements that do not exist.
+
 ### Verification
-- 326 Rust player tests passed. 54 JavaScript bridge and play-link checks passed.
+- 329 Rust player tests passed. 54 JavaScript bridge and play-link checks passed.
 - Windows ships the optimized per-user setup executable with a SHA-256 companion. Linux remains available from the tagged source with `install-linux.sh`.
